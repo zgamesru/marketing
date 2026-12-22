@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow,noarchive,nosnippet">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0a0d11">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>ZGames Workdesk</title>
+  <meta name="description" content="Закрытый рабочий стол для публикаций, контента и продвижения.">
+  <link rel="icon" type="image/png" href="assets/logo.png">
+  <link rel="apple-touch-icon" href="assets/logo.png">
+  <link rel="manifest" href="site.webmanifest">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="gate" class="gate">
+    <div class="gate-art" aria-hidden="true"></div>
+    <div class="gate-shade" aria-hidden="true"></div>
+    <div class="gate-wrap">
+      <section class="gate-card">
+        <div class="gate-top">
+          <div class="brand">
+            <img class="brand-logo" src="assets/logo.png" alt="ZGames">
+            <div class="brand-copy"><strong>ZGames</strong><span>WORKDESK</span></div>
+          </div>
+          <span class="gate-badge"><i></i> ЗАКРЫТЫЙ КОНТУР</span>
+        </div>
+        <div class="gate-main">
+          <div class="eyebrow">РАБОЧИЙ СТОЛ ПРОДВИЖЕНИЯ</div>
+          <h1>Всё для публикаций<br><span>в одном месте.</span></h1>
+          <p class="gate-lead">Чек-листы, планы, заметки, видео и каналы Safe Zone Runner. Данные зашифрованы и открываются только по паролю.</p>
+          <form id="unlock-form" autocomplete="off" novalidate>
+            <label for="unlock-password">Пароль доступа</label>
+            <div class="gate-field">
+              <input id="unlock-password" name="password" type="password" placeholder="Введи пароль" autocomplete="current-password" spellcheck="false" required>
+              <button id="unlock-submit" class="btn btn-primary gate-submit" type="submit">Открыть <span aria-hidden="true">→</span></button>
+            </div>
+            <div class="gate-options">
+              <label class="check-inline"><input id="unlock-remember" type="checkbox"><span>Запомнить на этом устройстве</span></label>
+              <span class="gate-hint">пароль не хранится в репозитории</span>
+            </div>
+            <div id="unlock-error" class="gate-error" role="alert" hidden></div>
+          </form>
+        </div>
+        <div class="gate-foot">
+          <span><i class="status-dot lime"></i> AES-256-GCM · PBKDF2-SHA256</span>
+          <span>ZGames · 2026</span>
+        </div>
+      </section>
+      <aside class="gate-aside" aria-hidden="true">
+        <div class="gate-aside-card">
+          <span class="eyebrow">SAFE ZONE RUNNER</span>
+          <p>«Твой забег начинается»</p>
+          <small>Публикации · PR · контент · аналитика</small>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <div id="app" class="app" hidden>
+    <div id="sidebar-scrim" class="sidebar-scrim"></div>
+    <aside class="sidebar" id="sidebar" aria-label="Навигация">
+      <div class="sidebar-head">
+        <a class="brand" href="#/overview" aria-label="На главную">
+          <img class="brand-logo" src="assets/logo.png" alt="ZGames">
+          <div class="brand-copy"><strong>ZGames</strong><span>WORKDESK</span></div>
+        </a>
+        <button id="sidebar-close" class="icon-btn sidebar-close" type="button" aria-label="Закрыть меню"></button>
+      </div>
+      <div class="side-label">РАБОТА</div>
+      <nav class="nav" id="nav-main"></nav>
+      <div class="side-label side-label-2">РЕСУРСЫ</div>
+      <nav class="nav" id="nav-resources"></nav>
+      <div class="sidebar-spacer"></div>
+      <div class="vault-card">
+        <div class="vault-card-top"><span class="vault-icon" id="vault-icon"></span><span>Закрытый контур</span></div>
+        <p>Контент зашифрован. Ключ хранится только на твоих устройствах.</p>
+        <div class="vault-meta"><span><i class="status-dot lime"></i> <span id="vault-state">Разблокировано</span></span><span id="vault-updated"></span></div>
+      </div>
+      <div class="sidebar-actions">
+        <button class="side-action" type="button" data-nav="settings"><span id="settings-ic"></span> Настройки</button>
+        <button class="side-action side-action-lock" type="button" data-action="lock"><span id="lock-ic"></span> Заблокировать</button>
+      </div>
+    </aside>
+    <div class="shell">
+      <header class="topbar">
+        <button id="menu-btn" class="icon-btn menu-btn" type="button" aria-label="Открыть меню"></button>
+        <div class="topbar-title">
+          <div id="page-eyebrow" class="eyebrow">РАБОЧИЙ СТОЛ</div>
+          <h1 id="page-title">Обзор</h1>
+        </div>
+        <div class="topbar-actions">
+          <button id="search-btn" class="search-trigger" type="button"><span class="search-trigger-icon" id="search-ic"></span><span class="search-trigger-text">Найти что угодно…</span><kbd>Ctrl K</kbd></button>
+          <button id="theme-btn" class="icon-btn" type="button" aria-label="Сменить тему" title="Сменить тему"></button>
+          <button class="btn btn-quick" type="button" data-action="new-note"><span id="quick-plus"></span><span class="quick-label">Заметка</span></button>
+          <button class="icon-btn mobile-lock" type="button" data-action="lock" aria-label="Заблокировать" title="Заблокировать"></button>
+        </div>
+      </header>
+      <main id="view" class="view" tabindex="-1"></main>
+      <footer class="app-foot">
+        <span>ZGames Workdesk · личный рабочий стол</span>
+        <span>Зашифровано на устройстве · <span id="foot-updated">—</span></span>
+      </footer>
+    </div>
+  </div>
+  <div id="modal-root"></div>
+  <div id="search-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <noscript><div class="noscript">Для работы рабочего стола нужен JavaScript.</div></noscript>
+  <script src="app.js" defer></script>
+</body>
+</html>

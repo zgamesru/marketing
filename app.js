@@ -7,6 +7,11 @@ const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 const STORAGE_KEY = 'zgames-workdesk-state-v1';
 const KEY_SESSION = 'zgames-workdesk-session-key-v1';
 const KEY_LOCAL = 'zgames-workdesk-local-key-v1';
+const BACKUP_KEY = 'zgames-workdesk-backups-v1';
+const SYNC_CHANNEL = 'zgames-workdesk-sync-v1';
+const TAB_ID = 'tab-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+let syncChannel = null;
+let idbPromise = null;
 
 const ICON_PATHS = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -76,20 +81,88 @@ function esc(v) {
 function attr(v) { return esc(v); }
 function trunc(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s; }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
-function saveState() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} if (typeof searchIndexCache !== 'undefined') searchIndexCache = null; }
-function blankState() { return { checks: {}, calendar: {}, film: {}, pr: {}, notes: null, customLists: [], extraItems: {}, theme: 'dark', itemOverrides: {}, customItems: [], deletedItems: {}, calendarCustom: [], deletedCalendar: {}, checklistMeta: {}, checkEdits: {}, checkDeleted: {}, deletedLists: {}, collections: {}, filmMeta: {}, settings: { autoRepeat: true, focusOverdue: true, focusPublications: true, focusChecklist: true }, activity: [] }; }
+function openIDB() {
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve, reject) => {
+    try { if (!window.indexedDB) { reject(new Error('no idb')); return; } const req = indexedDB.open('zgames-workdesk-mirror-v1', 1);
+      req.onupgradeneeded = () => { const db = req.result; if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv'); };
+      req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error || new Error('idb open failed')); } catch (e) { reject(e); }
+  }).catch(e => { idbPromise = null; throw e; }); return idbPromise;
+}
+async function idbGet(key) { try { const db = await openIDB(); return await new Promise((res, rej) => { const tx = db.transaction('kv', 'readonly'); const rq = tx.objectStore('kv').get(key); rq.onsuccess = () => res(rq.result == null ? null : rq.result); rq.onerror = () => rej(rq.error); }); } catch (e) { return null; } }
+async function idbSet(key, val) { try { const db = await openIDB(); await new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(val, key); tx.oncomplete = () => res(true); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); }); return true; } catch (e) { return false; } }
+let autoBackupTimer = null;
+function saveState() {
+  if (!data) return;
+  state.updatedAt = new Date().toISOString();
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+  idbSet('state', state);
+  if (typeof searchIndexCache !== 'undefined') searchIndexCache = null;
+  try { createSnapshot('автосохранение'); } catch (e) {}
+  try { if (syncChannel) syncChannel.postMessage({ type: 'state', from: TAB_ID, updatedAt: state.updatedAt }); } catch (e) {}
+}
+function blankState() { return { checks: {}, calendar: {}, film: {}, pr: {}, notes: null, customLists: [], extraItems: {}, theme: 'dark', itemOverrides: {}, customItems: [], deletedItems: {}, calendarCustom: [], deletedCalendar: {}, checklistMeta: {}, checkEdits: {}, checkDeleted: {}, deletedLists: {}, collections: {}, filmMeta: {}, settings: { autoRepeat: true, focusOverdue: true, focusPublications: true, focusChecklist: true }, activity: [], updatedAt: '' }; }
+function normalizeState(raw) {
+  const st = Object.assign(blankState(), raw && typeof raw === 'object' ? raw : {});
+  st.settings = Object.assign(blankState().settings, (raw && raw.settings) || {});
+  ['checks', 'calendar', 'film', 'pr', 'itemOverrides', 'deletedItems', 'deletedCalendar', 'checklistMeta', 'checkEdits', 'checkDeleted', 'deletedLists', 'collections', 'filmMeta', 'extraItems'].forEach(k => { if (!st[k] || typeof st[k] !== 'object' || Array.isArray(st[k])) st[k] = {}; });
+  ['customItems', 'calendarCustom', 'customLists', 'activity'].forEach(k => { if (!Array.isArray(st[k])) st[k] = []; });
+  if (st.notes !== null && typeof st.notes !== 'object') st.notes = null;
+  if (st.theme !== 'light') st.theme = 'dark';
+  if (!st.updatedAt) st.updatedAt = '';
+  return st;
+}
 function readState() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-    if (raw && typeof raw === 'object') { const st = Object.assign(blankState(), raw); st.settings = Object.assign(blankState().settings, raw.settings || {}); if (!st.collections || typeof st.collections !== 'object') st.collections = {}; if (!Array.isArray(st.activity)) st.activity = []; return st; }
-  } catch (e) {}
+  try { const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); if (raw && typeof raw === 'object') return normalizeState(raw); } catch (e) {}
   return blankState();
 }
+function getBackups() { try { const a = JSON.parse(localStorage.getItem(BACKUP_KEY) || '[]'); return Array.isArray(a) ? a.filter(x => x && x.id && x.state) : []; } catch (e) { return []; } }
+function persistBackups(list) {
+  let keep = (list || []).slice(0, 24);
+  try { localStorage.setItem(BACKUP_KEY, JSON.stringify(keep)); } catch (e) { keep = keep.slice(0, 8); try { localStorage.setItem(BACKUP_KEY, JSON.stringify(keep)); } catch (err) {} }
+  idbSet('backups', keep);
+}
+function createSnapshot(reason, force) {
+  if (!data) return null;
+  let cur; try { cur = JSON.stringify(state); } catch (e) { return null; }
+  const list = getBackups();
+  if (!force && list[0] && (JSON.stringify(list[0].state) === cur || Date.now() - new Date(list[0].at).getTime() < 45000)) return null;
+  const snap = { id: 'bk-' + Date.now() + '-' + Math.floor(Math.random() * 900 + 100), at: new Date().toISOString(), reason: reason || 'автосохранение', state: JSON.parse(cur) };
+  list.unshift(snap); persistBackups(list); return snap;
+}
+function formatBackupTime(iso) { try { return new Date(iso).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch (e) { return iso || ''; } }
 let state = readState();
 let data = null;
 let vaultObj = null;
 let currentView = 'overview';
 let ui = { cal: { week: 'all', type: 'all', status: 'all', search: '' }, notes: { search: '', selectedId: null, justCreated: false }, media: { search: '' }, channels: { type: 'all', priority: 'all', search: '' }, docs: { search: '', folder: 'all' }, checklistId: 'release', searchIndex: 0, searchResults: [], boards: { current: 'tasks', view: { tasks: 'status', plans: 'status', events: 'status' }, dateField: { tasks: 'dueDate', plans: 'date', events: 'date' }, search: '', priority: 'all' } };
+async function hydrateFromIDB() {
+  try {
+    const remote = await idbGet('state'); let saved = getBackups(); const rb = await idbGet('backups');
+    if (Array.isArray(rb) && rb.length) { const map = new Map(); [...saved, ...rb].forEach(b => { if (b && b.id && b.state && !map.has(b.id)) map.set(b.id, b); }); saved = [...map.values()].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 24); persistBackups(saved); }
+    if (remote && typeof remote === 'object') {
+      const localAt = state.updatedAt || ''; const remoteAt = remote.updatedAt || '';
+      if (!localAt || (remoteAt && remoteAt > localAt)) { state = normalizeState(remote); applyTheme(state.theme || 'dark'); try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} renderChrome(); renderView(); toast('Восстановлены последние изменения из локального зеркала'); }
+      else idbSet('state', state);
+    }
+    if (!remote || ((state.updatedAt || '') && (state.updatedAt || '') >= (remote.updatedAt || ''))) idbSet('state', state);
+    if (!getBackups().length) createSnapshot('старт', true);
+  } catch (e) {}
+}
+function syncFromOtherTab(source) {
+  if (!data) return; let raw; try { raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch (e) { return; }
+  if (!raw || typeof raw !== 'object') return; const incAt = raw.updatedAt || '';
+  if (incAt && incAt === (state.updatedAt || '')) return; if (incAt && state.updatedAt && incAt < state.updatedAt) return;
+  state = normalizeState(raw); applyTheme(state.theme || 'dark'); renderChrome(); renderView();
+  const now = Date.now(); if (!syncFromOtherTab._last || now - syncFromOtherTab._last > 1500) { syncFromOtherTab._last = now; toast('Синхронизировано с другой вкладкой'); }
+}
+function setupSync() {
+  window.addEventListener('storage', e => { if (!data) return; if (e.key === STORAGE_KEY || e.key === null) syncFromOtherTab('storage'); else if (e.key === BACKUP_KEY && currentView === 'settings') renderView(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && data) syncFromOtherTab('visibility'); });
+  window.addEventListener('focus', () => { if (data) syncFromOtherTab('focus'); });
+  try { syncChannel = new BroadcastChannel(SYNC_CHANNEL); syncChannel.onmessage = ev => { if (ev.data && ev.data.type === 'state' && ev.data.from !== TAB_ID) syncFromOtherTab('broadcast'); }; } catch (e) {}
+}
+
 
 const VIEW_META = {
   overview: { title: 'Обзор', eyebrow: 'РАБОЧИЙ СТОЛ', icon: 'grid' },
@@ -220,6 +293,7 @@ async function enterApp(parsed, fromStored) {
   if (!VIEW_META[currentView]) currentView = 'overview';
   renderView();
   $$('.gate-main input, .gate-submit').forEach(el => { el.disabled = false; });
+  hydrateFromIDB();
 }
 function lockApp() {
   data = null; vaultObj = null; searchIndexCache = null;
@@ -508,6 +582,31 @@ function getItems() {
   return out;
 }
 function findItem(id) { return getItems().find(x => x.id === id) || null; }
+function normCardTitle(s) { return String(s || '').toLowerCase().replace(/[«»"'`“”„]/g, '').replace(/\s+/g, ' ').trim(); }
+function findDuplicateItem(title, type, excludeId) { const key = normCardTitle(title); if (!key) return null; return getItems().find(x => x.id !== excludeId && (!type || x.type === type) && normCardTitle(x.title) === key) || null; }
+function findDuplicateAnywhere(title, excludeId) { const key = normCardTitle(title); if (!key) return null; return getItems().find(x => x.id !== excludeId && normCardTitle(x.title) === key) || null; }
+function convertTargets(type) { return type === 'event' ? ['task', 'plan'] : type === 'plan' ? ['task'] : []; }
+const CONVERT_STATUS = {
+  'event>task': { planned: 'todo', confirmed: 'todo', done: 'done', cancelled: 'todo' },
+  'event>plan': { planned: 'scheduled', confirmed: 'scheduled', done: 'done', cancelled: 'paused' },
+  'plan>task': { idea: 'todo', doing: 'doing', ready: 'todo', scheduled: 'todo', done: 'done', paused: 'waiting' }
+};
+function convertItem(id, targetType) {
+  const it = findItem(id); if (!it) return null;
+  if (it.type === targetType) return it;
+  if (!convertTargets(it.type).includes(targetType)) { toast('Перенос из «' + typeLabel(it.type) + '» в «' + typeLabel(targetType) + '» не предусмотрен', 'error'); return null; }
+  const dup = findDuplicateItem(it.title, targetType, it.id);
+  if (dup) { ui.boards.current = boardOfType(targetType); if (currentView === 'boards') rerender(true); else navigate('boards'); toast('В разделе «' + BOARD_DEFS[boardOfType(targetType)].title + '» уже есть «' + dup.title + '» — дубль не создаём', 'error'); return null; }
+  const now = new Date().toISOString(); const map = CONVERT_STATUS[it.type + '>' + targetType] || {}; let status = map[it.status] || firstStatus(targetType);
+  if (!statusList(targetType).some(x => x.id === status)) status = firstStatus(targetType);
+  const patch = { type: targetType, status, convertedFrom: it.type, convertedAt: now, completedAt: isTerminalStatus(targetType, status) ? (it.completedAt || now) : '' };
+  updateItem(id, patch);
+  logActivity('Перенос: «' + it.title + '» · ' + typeLabel(it.type) + ' → ' + typeLabel(targetType), 'move'); saveState();
+  closeModalInternal(); ui.boards.current = boardOfType(targetType); ui.boards.search = ''; ui.boards.priority = 'all';
+  if (currentView === 'boards') rerender(true); else navigate('boards');
+  toast('«' + it.title + '» перенесена в «' + BOARD_DEFS[boardOfType(targetType)].title + '»'); return findItem(id);
+}
+
 function updateItem(id, patch) {
   if (!id) return;
   const now = new Date().toISOString(); const p = Object.assign({ updatedAt: now }, patch || {});
@@ -629,6 +728,8 @@ function parseQuickText(text) {
 function quickCreate(boardKey, text, opts) {
   const parsed = parseQuickText(text); if (!parsed.title) return { error: 'Введи название' };
   const board = BOARD_DEFS[boardKey] || BOARD_DEFS.tasks; const tk = todayKey(); opts = opts || {};
+  const dupQuick = findDuplicateAnywhere(parsed.title, '');
+  if (dupQuick) return { error: 'Уже есть карточка «' + dupQuick.title + '» (' + typeLabel(dupQuick.type) + '). Открой её или перенеси кнопкой на доске — дубль не создаём.' };
   const fields = { type: board.type, title: parsed.title, status: opts.status || firstStatus(board.type), priority: parsed.priority || 'medium', tags: parsed.tags, time: parsed.time, date: '', dueDate: '', note: '' };
   if (boardKey === 'tasks') { const d = parsed.date || (opts.today ? tk : ''); if (d) { fields.dueDate = d; if (opts.today) fields.date = d; } }
   else if (boardKey === 'plans') { fields.date = parsed.date || (opts.today ? tk : ''); }
@@ -947,6 +1048,7 @@ function boardCard(item, boardKey, showStatus) {
       <div class="kcard-tags">${tags}</div>
       <div class="kcard-actions"><button type="button" data-action="edit-item" data-item-id="${attr(item.id)}" title="Редактировать" aria-label="Редактировать">${ic('edit')}</button><button type="button" data-action="delete-item" data-item-id="${attr(item.id)}" title="Удалить" aria-label="Удалить">${ic('trash')}</button></div>
     </div>
+    ${convertTargets(item.type).length ? '<div class="kcard-transfer">' + convertTargets(item.type).map(tt => '<button type="button" class="kconvert" data-action="convert-item" data-item-id="' + attr(item.id) + '" data-target-type="' + tt + '" title="Перенести карточку в другой раздел без создания дубля">' + ic('move') + ' В ' + (tt === 'plan' ? 'планы' : 'задачи') + '</button>').join('') + '</div>' : ''}
   </article>`;
 }
 function kanbanColumnHtml(opts) {
@@ -998,7 +1100,7 @@ function viewBoards() {
   }
   const dateFieldToggle = view === 'date' ? `<div class="datefield-toggle"><span>${ic('move')} Перетаскивание меняет:</span><div class="seg-control">${board.dateFields.map(f => '<button class="seg-btn' + (field === f.id ? ' active' : '') + '" type="button" data-board-datefield="' + f.id + '">' + esc(f.label) + '</button>').join('')}</div></div>` : '';
   return `
-  <div class="page-lead">Канбан для <b>задач</b>, <b>планов</b> и <b>событий</b> — три отдельные доски. Перетаскивай карточки между статусами или датами; на телефоне меняй статус и даты в карточке. <span class="today-help-legend">Клик по карточке — редактирование; ✓ — выполнить; корзина — удалить.</span></div>
+  <div class="page-lead">Канбан для <b>задач</b>, <b>планов</b> и <b>событий</b> — три отдельные доски. Одна карточка живёт на одной доске. Переноси её кнопками <b>«В задачи» / «В планы»</b> на карточке (событие → задача, событие → план, план → задача), а не создавай дубль: одинаковые названия на разных досках блокируются. <span class="today-help-legend">Клик по карточке — редактирование; ✓ — выполнить; корзина — удалить.</span></div>
   <div class="board-tabs" role="tablist" aria-label="Доски">${tabs}</div>
   <div class="board-toolbar">
     <button class="btn btn-primary" type="button" data-action="new-item" data-item-type="${board.type}" data-board-key="${boardKey}">${ic('plus')} ${board.singular}</button>
@@ -1019,7 +1121,7 @@ function viewBoards() {
   <div class="board-summary"><span><b>${boardItems.length}</b> из ${boardAll.length} карточек</span><span class="dot-sep"></span><span><b>${activeCount}</b> активных</span><span class="dot-sep"></span><span><b>${overdueCount}</b> просрочено</span><span class="dot-sep"></span><span class="board-summary-auto">${ic('zap')} повтор: ${state.settings.autoRepeat !== false ? 'вкл' : 'выкл'} · даты и фокус синхронизируются автоматически</span></div>
   ${dateFieldToggle}
   <div class="kanban-scroll"><div class="kanban-board" data-board="${boardKey}">${boardHtml}</div></div>
-  <div class="cal-note board-hint"><b>Автоматизация:</b> перетаскивание в финальный статус («Готово» / «Выполнено» / «Проведено») для повторяющейся карточки сразу переносит её на следующую дату и возвращает в работу; просроченные подсвечиваются; перенос даты в виде «По датам» меняет выбранное поле (<b>${esc(fieldDef.label)}</b>), а второй датой можно управлять в карточке. На телефоне перетаскивание заменяют поля «Статус» и даты в редакторе.</div>`;
+  <div class="cal-note board-hint"><b>Без дублей:</b> перенос сохраняет даты, срок, приоритет, теги и заметки и меняет только тип/статус карточки. Задача с повтором при выполнении переносится на следующую дату, а не копируется. <b>Автоматизация:</b> перетаскивание в финальный статус («Готово» / «Выполнено» / «Проведено») для повторяющейся карточки сразу переносит её на следующую дату и возвращает в работу; просроченные подсвечиваются; перенос даты в виде «По датам» меняет выбранное поле (<b>${esc(fieldDef.label)}</b>), а второй датой можно управлять в карточке. На телефоне перетаскивание заменяют поля «Статус» и даты в редакторе.</div>`;
 }
 
 /* ---------- publications ---------- */
@@ -1082,6 +1184,8 @@ function viewPublications() {
   const counts = calCounts();
   const rows = filtered.length ? filtered.map(calendarRow).join('') : '<div class="empty-state"><strong>Ничего не нашлось</strong>Попробуй изменить фильтр или поисковый запрос.</div>';
   const filmParts = getFilmParts(); const filmDone = filmTotalDone(); const filmMax = Math.max(1, filmParts.length * 4); const filmPct = Math.round(filmDone / filmMax * 100);
+  const rpCaps = (data.publicationCaptions && data.publicationCaptions.reels_4rules) || {};
+  const rpPlats = FILM_PLATFORMS.filter(p => normCap(rpCaps[p.id]));
   return `
   <section class="section">
     <div class="sec-head">
@@ -1090,6 +1194,16 @@ function viewPublications() {
     </div>
     <div class="film-grid">${getFilmParts().map(filmCard).join('')}</div>
   </section>
+  ${rpPlats.length ? `<section class="section" id="reel-captions">
+    <div class="reel-caps-card">
+      <div>
+        <div class="eyebrow">РЕАЛЬНЫЙ ГЕЙМПЛЕЙ · 23.12.2026 · ТОЛЬКО ВЕРТИКАЛЬ</div>
+        <h3>Ролик «4 правила выживания» — подписи по площадкам</h3>
+        <p>Для ролика (29,75 с · 1080×1920 · 60 fps · 54,35 МБ) — отдельные подписи для Instagram, VK, YouTube и Telegram: разные тексты, ссылки с UTM и рекомендации по файлу. В Instagram — ссылка в шапке, в остальных — прямая ссылка.</p>
+      </div>
+      <div class="reel-caps-actions">${rpPlats.map(p => '<button class="btn btn-soft btn-sm" type="button" data-action="open-reel-captions" data-platform="' + p.id + '">' + esc(CAP_PLATFORM_LABELS[p.id]) + ' ' + ic('copy') + '</button>').join('')}</div>
+    </div>
+  </section>` : ''}
   <section class="section" id="calendar">
     <div class="sec-head">
       <div><div class="eyebrow">30 ДНЕЙ · 22.12.2026 — 20.01.2027</div><h2>Контент-план</h2><p>44 публикации: Reels, посты, сторис и заметки о разработке. Клик по карточке открывает редактор: можно менять дату, время, статус, площадки, подпись и сценарий, добавлять и удалять публикации.</p></div>
@@ -1469,7 +1583,7 @@ function viewSettings() {
     ['5', 'Каждое изменение попадает в журнал', 'Создание, смена статуса, перенос даты, повтор, удаление и правки сохраняются в журнале ниже и в резервной копии.']
   ];
   return `
-  <div class="page-lead">Доступ, оформление, автоматизация и резервная копия. Содержимое хранится зашифрованным; изменения — только в этом браузере.</div>
+  <div class="page-lead">Доступ, оформление, автоматизация и резервная копия. Содержимое хранится зашифрованным; изменения сохраняются в этом браузере, дублируются в локальное зеркало IndexedDB и автоматически копируются. Открытые вкладки синхронизируются между собой.</div>
   <div class="settings-grid">
     <section class="setting-card">
       <div class="setting-head"><span class="setting-ico">${ic('shield')}</span><span class="setting-title">Доступ и шифрование</span></div>
@@ -1488,7 +1602,7 @@ function viewSettings() {
       <div class="setting-text">Тёмная тема включена по умолчанию. Светлая — для дневной работы; выбор запоминается на устройстве.</div>
       <div class="theme-pills"><button class="theme-pill ${theme === 'dark' ? 'active' : ''}" type="button" data-action="set-theme" data-theme-value="dark">${ic('moon')} Тёмная</button><button class="theme-pill ${theme === 'light' ? 'active' : ''}" type="button" data-action="set-theme" data-theme-value="light">${ic('sun')} Светлая</button></div>
       <div class="setting-list" style="margin-top:14px">
-        <div class="setting-line"><span>Версия рабочего стола</span><b>2.0 · 23.12.2026</b></div>
+        <div class="setting-line"><span>Версия рабочего стола</span><b>2.1 · 23.12.2026</b></div>
         <div class="setting-line"><span>Данные собраны</span><b>${formatUpdated(data.meta.updatedAt)}</b></div>
         <div class="setting-line"><span>Часовой пояс</span><b>Asia/Barnaul</b></div>
         <div class="setting-line"><span>Правила ИИ</span><b>${ic('zap')} автоматизация включена</b></div>
@@ -1509,7 +1623,7 @@ function viewSettings() {
     </section>
     <section class="setting-card wide">
       <div class="setting-head"><span class="setting-ico">${ic('download')}</span><span class="setting-title">Локальные изменения и резервная копия</span></div>
-      <div class="setting-text">Карточки, даты, статусы, чек-листы, календарь, заметки, каналы и PR сохраняются в этом браузере. Чтобы перенести их на другое устройство или не потерять при очистке браузера — скачай резервную копию (JSON содержит все новые поля планера).</div>
+      <div class="setting-text">Карточки, даты, статусы, чек-листы, календарь, заметки, каналы и PR сохраняются в localStorage и дублируются в IndexedDB (локальное зеркало): даже если хранилище сайта случайно очистить, при следующем открытии Workdesk восстановит последнюю версию. Автоснимки и копии перед сбросом/импортом лежат в разделе «Резервные копии в браузере». Для переноса на другое устройство скачай JSON-копию.</div>
       <div class="setting-list">
         <div class="setting-line"><span>Карточек на досках</span><b>${st.items} · ${st.tasks} задач / ${st.plans} планов / ${st.events} событий</b></div>
         <div class="setting-line"><span>Активных / просрочено / закреплено</span><b>${st.itemsActive} / ${st.itemsOverdue} / ${st.itemsPinned}</b></div>
@@ -1519,13 +1633,22 @@ function viewSettings() {
         <div class="setting-line"><span>Заметок</span><b>${st.notes}</b></div>
         <div class="setting-line"><span>Отмечено площадок фильма</span><b>${Object.keys(state.film || {}).filter(id => { const p = getFilmParts().find(x => x.id === id); return p && filmDoneCount(p) > 0; }).length} / ${getFilmParts().length} части</b></div>
         <div class="setting-line"><span>Изменено PR-касаний</span><b>${st.pr}</b></div>
+        <div class="setting-line"><span>Локальное зеркало (IndexedDB)</span><b>${ic('shield')} включено · синхронизация вкладок — вкл.</b></div>
+        <div class="setting-line"><span>Сохранено в браузере</span><b>${state.updatedAt ? formatBackupTime(state.updatedAt) : 'ещё не было правок'}</b></div>
       </div>
       <div class="setting-actions">
         <button class="btn btn-primary" type="button" data-action="export-backup">${ic('download')} Скачать резервную копию</button>
+        <button class="btn btn-ghost" type="button" data-action="snapshot-backup">${ic('shield')} Создать снимок сейчас</button>
         <button class="btn btn-ghost" type="button" data-action="import-backup">${ic('upload')} Импортировать копию</button>
         <input id="import-file" type="file" accept="application/json,.json" hidden>
         <button class="btn btn-danger" type="button" data-action="reset-local">${ic('refresh')} Сбросить локальные изменения</button>
       </div>
+    </section>
+    <section class="setting-card wide" id="backup-history">
+      <div class="setting-head"><span class="setting-ico">${ic('clock')}</span><span class="setting-title">Резервные копии в браузере</span><span class="pill pill-green" style="margin-left:auto">${getBackups().length} шт.</span></div>
+      <div class="setting-text">Автоснимок делается после важных правок (не чаще раза в 45 секунд) и перед сбросом или импортом. Хранятся последние 24 копии в localStorage и IndexedDB — очистка основных данных их не удаляет. Любую можно восстановить или скачать в JSON.</div>
+      <div class="backup-list">${getBackups().length ? getBackups().map(b => '<div class="backup-row"><div class="backup-info"><b>' + esc(b.reason || 'снимок') + '</b><span>' + esc(formatBackupTime(b.at)) + ' · ' + Math.max(1, Math.round(JSON.stringify(b.state || {}).length / 1024)) + ' КБ</span></div><div class="backup-actions"><button class="btn btn-soft btn-xs" type="button" data-action="restore-backup" data-backup-id="' + attr(b.id) + '">' + ic('refresh') + ' Восстановить</button><button class="btn btn-ghost btn-xs" type="button" data-action="download-backup" data-backup-id="' + attr(b.id) + '">' + ic('download') + ' JSON</button></div></div>').join('') : '<div class="empty-state">Снимков пока нет — первый появится после сохранения изменений.</div>'}</div>
+      <div class="setting-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="snapshot-backup">${ic('plus')} Сделать снимок сейчас</button></div>
     </section>
     <section class="setting-card wide">
       <div class="setting-head"><span class="setting-ico">${ic('file')}</span><span class="setting-title">О рабочем столе</span></div>
@@ -1541,6 +1664,8 @@ function viewSettings() {
 /* ---------- modal / drawer ---------- */
 let activeCalendarId = null;
 let activeFilmId = null;
+let activeFilmPlatform = 'youtube';
+let activeReelPlatform = 'instagram';
 function updateBodyLock() {
   const locked = ($('#modal-root') && $('#modal-root').innerHTML.trim()) || ($('#search-root') && $('#search-root').innerHTML.trim());
   document.body.style.overflow = locked ? 'hidden' : '';
@@ -1581,7 +1706,7 @@ function openItemModal(id, defaults) {
       <div class="drawer-body">
         <div class="form-grid">
           <div class="form-field form-wide"><label class="form-label">Название <span class="req">*</span></label><input class="form-input" id="item-title" name="title" type="text" value="${attr(item.title)}" placeholder="Что нужно сделать?" required autocomplete="off"></div>
-          <div class="form-field"><label class="form-label">Тип</label><select class="form-select" id="item-type" name="type">${selectOptionsHtml([['task', 'Задача'], ['plan', 'План'], ['event', 'Событие']], item.type)}</select></div>
+          <div class="form-field"><label class="form-label">Тип</label><select class="form-select" id="item-type" name="type">${selectOptionsHtml([['task', 'Задача'], ['plan', 'План'], ['event', 'Событие']], item.type)}</select><div class="form-hint">${existing ? 'Перенести без дубля удобнее кнопкой «В задачи / В планы» на карточке.' : 'Одинаковые названия на разных досках не создаются.'}</div></div>
           <div class="form-field"><label class="form-label">Статус</label><select class="form-select" id="item-status" name="status">${selectOptionsHtml(stList.map(s => [s.id, s.label]), item.status)}</select></div>
           <div class="form-field"><label class="form-label">Плановая дата</label><input class="form-input" type="date" name="date" value="${attr(item.date || '')}"><div class="form-hint">${item.type === 'event' ? 'Дата события.' : 'Когда планируешь начать или сделать.'}</div></div>
           <div class="form-field"><label class="form-label">Срок / дедлайн</label><input class="form-input" type="date" name="dueDate" value="${attr(item.dueDate || '')}"><div class="form-hint">Крайний срок. В фокусе учитываются обе даты.</div></div>
@@ -1776,13 +1901,55 @@ function openCollectionForm(kind, id) {
   $('#modal-root').innerHTML = html; updateBodyLock();
   setTimeout(() => { const el = $('#modal-root input:not([disabled]), #modal-root textarea'); if (el) el.focus(); }, 60);
 }
+const CAP_PLATFORM_LABELS = { youtube: 'YouTube', vk: 'VK', instagram: 'Instagram', telegram: 'Telegram' };
+function normCap(v) { if (!v) return null; if (typeof v === 'string') return { caption: v }; return typeof v === 'object' ? v : null; }
+function capText(c, withTitle) {
+  if (!c) return '';
+  let t = '';
+  if (withTitle && c.title) t += String(c.title).trim() + '\n\n';
+  t += String(c.caption || c.text || c.description || '').trim();
+  const h = Array.isArray(c.hashtags) ? c.hashtags.join(' ') : String(c.hashtags || '').trim();
+  if (h) { const first = h.split(/\s+/)[0]; if (!first || !t.includes(first)) t += (t ? '\n\n' : '') + h; }
+  return t.trim();
+}
+function capCardHtml(label, text) {
+  if (!text) return '';
+  return '<div class="caption-card"><div class="caption-card-head"><strong>' + esc(label) + '</strong><div class="caption-actions"><button class="btn btn-soft btn-xs" type="button" data-copy="' + attr(text) + '" data-copy-msg="Текст скопирован">' + ic('copy') + ' Копировать</button></div></div><div class="caption-text">' + esc(text) + '</div></div>';
+}
+function capTabsHtml(active, action) {
+  return FILM_PLATFORMS.map(p => '<button class="seg-btn' + (p.id === active ? ' active' : '') + '" type="button" data-action="' + action + '" data-platform="' + p.id + '">' + esc(CAP_PLATFORM_LABELS[p.id] || p.label) + '</button>').join('');
+}
+function platformCapFileHtml(cap, active, fallbackVertical, fallbackHorizontal) {
+  const file = (cap && (cap.file || cap.filePath)) || (active === 'youtube' ? fallbackHorizontal : fallbackVertical) || '';
+  const fmt = cap && (cap.format || cap.fileFormat) ? String(cap.format || cap.fileFormat) : '';
+  const note = cap && cap.notes ? String(cap.notes) : '';
+  return '<div class="platform-file"><b>Файл для ' + esc(CAP_PLATFORM_LABELS[active] || active) + ':</b> ' + esc(file) + (fmt ? '<br><b>Формат:</b> ' + esc(fmt) : '') + (note ? '<br>' + esc(note) : '') + '</div>';
+}
 function openFilmModal(id) {
   const part = getFilmParts().find(x => x.id === id); if (!part) return;
   activeFilmId = id;
   const fs = filmState(part);
-  const captionCard = (label, text) => text ? `<div class="caption-card"><div class="caption-card-head"><strong>${label}</strong><div class="caption-actions"><button class="btn btn-soft btn-xs" type="button" data-copy="${attr(text)}" data-copy-msg="Текст скопирован">${ic('copy')} Копировать</button></div></div><div class="caption-text">${esc(text)}</div></div>` : '';
+  const caps = part.captions || {};
+  const anyCaps = FILM_PLATFORMS.some(p => normCap(caps[p.id]));
+  const active = FILM_PLATFORMS.some(p => p.id === activeFilmPlatform) && normCap(caps[activeFilmPlatform]) ? activeFilmPlatform : (FILM_PLATFORMS.find(p => normCap(caps[p.id])) || { id: activeFilmPlatform || 'youtube' }).id;
+  activeFilmPlatform = active;
+  const cap = normCap(caps[active]);
   const pathLine = (label, value) => `<div class="media-item" style="padding:8px 9px"><span class="media-badge">${label}</span><div class="media-item-main"><div class="media-path-row" style="margin-top:0"><span class="media-path" style="color:var(--text-2)">${esc(value)}</span><button class="media-copy" type="button" data-copy="${attr(value)}" data-copy-msg="Путь скопирован — вставь в Проводник">${ic('copy')} Копировать путь</button></div></div></div>`;
-  const plats = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (fs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="' + attr(part.id) + '" data-platform="' + p.id + '" title="Отметить публикацию: ' + p.label + '"><span class="check">' + (fs[p.id] ? ic('check') : '') + '</span>' + esc(p.label) + '</button>').join('');
+  const plats = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (fs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="' + attr(part.id) + '" data-platform="' + p.id + '" title="Отметить публикацию: ' + CAP_PLATFORM_LABELS[p.id] + '"><span class="check">' + (fs[p.id] ? ic('check') : '') + '</span>' + esc(CAP_PLATFORM_LABELS[p.id]) + '</button>').join('');
+  let capView = '';
+  if (anyCaps) {
+    if (cap) {
+      const full = capText(cap, true);
+      const notes = cap.notes ? '<div class="detail-value" style="font-size:11px;color:var(--muted);margin-top:8px">' + esc(String(cap.notes)) + '</div>' : '';
+      capView = '<div class="caption-block">' + capCardHtml('Готовая подпись · ' + (CAP_PLATFORM_LABELS[active] || active), full) + '</div>' +
+        (cap.link ? '<div class="caption-block">' + capCardHtml('Ссылка / CTA для ' + (CAP_PLATFORM_LABELS[active] || active), String(cap.link)) + '</div>' : '') +
+        platformCapFileHtml(cap, active, part.verticalPath, part.horizontalPath) + notes;
+    } else {
+      capView = '<div class="empty-state" style="padding:14px">Для этой площадки подпись ещё не заполнена. Выбери вкладку с готовой подписью или открой релиз-кит.</div>';
+    }
+  } else {
+    capView = captionCard('Короткая подпись', part.shortCaption) + captionCard('Длинное описание', part.longCaption);
+  }
   const html = `<div class="drawer-backdrop" data-close-backdrop><aside class="drawer" role="dialog" aria-modal="true" aria-label="Материалы части ${part.n}">
     <div class="drawer-head">
       <div class="modal-head-main">
@@ -1796,7 +1963,12 @@ function openFilmModal(id) {
       <div class="drawer-section">
         <div class="drawer-section-title"><h4>Отметки площадок</h4><span class="film-count">${filmDoneCount(part)}/4</span></div>
         <div class="film-platforms" style="margin-bottom:8px">${plats}</div>
-        <div class="detail-value" style="font-size:10.5px;color:var(--muted)">Отмечай площадки в карточке фильма или здесь: ${part.n === 1 ? 'вертикаль — для Reels/Shorts/Клипов, горизонталь — для YouTube/VK Видео; для Telegram подойдёт любой формат.' : 'вертикаль — для Reels/Shorts/Клипов, горизонталь — для YouTube/VK Видео; для Telegram подойдёт любой формат.'}</div>
+        <div class="detail-value" style="font-size:10.5px;color:var(--muted)">Отмечай площадки в карточке фильма или здесь: вертикаль — для Instagram Reels, VK Клипов и Telegram; горизонталь — для YouTube. Подписи ниже — отдельные для каждой площадки.</div>
+      </div>
+      <div class="drawer-section">
+        <div class="drawer-section-title"><h4>Подписи по площадкам</h4><span class="pill pill-green">${Object.keys(caps).filter(k => normCap(caps[k])).length || 4} площадки</span></div>
+        <div class="seg-control caption-tabs" role="tablist" aria-label="Площадка">${capTabsHtml(active, 'film-platform-tab')}</div>
+        ${capView}
       </div>
       <div class="drawer-section">
         <div class="drawer-section-title"><h4>Файлы</h4></div>
@@ -1804,20 +1976,36 @@ function openFilmModal(id) {
         ${pathLine('Горизонталь', part.horizontalPath)}
       </div>
       <div class="drawer-section">
-        <div class="drawer-section-title"><h4>Короткая подпись</h4></div>
-        ${captionCard('Короткая подпись · подходит для всех площадок', part.shortCaption)}
-      </div>
-      <div class="drawer-section">
-        <div class="drawer-section-title"><h4>Длинное описание</h4></div>
-        ${captionCard('Длинное описание · UTM из релиз-кита', part.longCaption)}
-        <div class="detail-value" style="font-size:10.5px;color:var(--muted);line-height:1.5">В длинном описании UTM-ссылка указана под YouTube. Для VK замени <code class="mono">utm_source=youtube</code> на <code class="mono">utm_source=vk</code>, для Telegram — на <code class="mono">utm_source=telegram</code>. В Instagram ссылка в шапке профиля.</div>
-      </div>
-      <div class="drawer-section">
-        <div class="detail-item"><div class="detail-label">Важно</div><div class="detail-value">В описаниях фильма писать «анимационный фильм», а не «реальный геймплей». Реальный геймплей — отдельный ролик 33 секунды. Не обещать установки, обзоры и фичеринг; бюджет 0 ₽.</div></div>
+        <div class="detail-item"><div class="detail-label">Важно</div><div class="detail-value">В описаниях фильма писать «анимационный фильм», а не «реальный геймплей». Реальный геймплей — отдельный ролик 33 секунды и ролик «4 правила» от 23.12.2026. Не обещать установки, обзоры и фичеринг; бюджет 0 ₽.</div></div>
       </div>
     </div>
     <div class="drawer-foot"><button class="btn btn-ghost btn-sm" type="button" data-action="edit-collection" data-kind="filmParts" data-id="${attr(part.id)}">${ic('edit')} Редактировать часть</button><span style="flex:1"></span><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="close-modal">${ic('check')} Готово</button></div>
   </aside></div>`;
+  $('#modal-root').innerHTML = html; updateBodyLock();
+}
+function openReelCaptionsModal(platform) {
+  const rp = (data.publicationCaptions && data.publicationCaptions.reels_4rules) || {};
+  const active = FILM_PLATFORMS.some(p => p.id === platform) ? platform : (FILM_PLATFORMS.find(p => normCap(rp[p.id])) || { id: 'instagram' }).id;
+  activeReelPlatform = active;
+  const cap = normCap(rp[active]);
+  const label = CAP_PLATFORM_LABELS[active] || active;
+  let body = '';
+  if (cap) {
+    const full = capText(cap, true);
+    body = '<div class="caption-block">' + capCardHtml('Готовая подпись · ' + label, full) + '</div>' +
+      (cap.link ? '<div class="caption-block">' + capCardHtml('Ссылка / CTA для ' + label, String(cap.link)) + '</div>' : '') +
+      platformCapFileHtml(cap, active, '04_Content/media/reels/SZR_vertical_1080x1920_pravila_real.mp4', '04_Content/media/reels/SZR_vertical_1080x1920_pravila_real.mp4') +
+      (cap.notes ? '<div class="detail-value" style="font-size:11px;color:var(--muted);margin-top:8px">' + esc(String(cap.notes)) + '</div>' : '');
+  } else { body = '<div class="empty-state" style="padding:14px">Подпись для площадки не найдена — открой файл captions_real.md в медиатеке.</div>'; }
+  const html = `<div class="modal-backdrop"><div class="modal" style="max-width:760px" role="dialog" aria-modal="true" aria-label="Подписи ролика «4 правила» по площадкам">
+    <div class="modal-head"><div class="modal-head-main"><div class="modal-eyebrow">РЕАЛЬНЫЙ ГЕЙМПЛЕЙ · 23.12.2026 · 29,75 С · 1080×1920 · 60 FPS</div><div class="modal-title">Ролик «4 правила выживания» — подписи по площадкам</div><div class="modal-sub">Отдельная готовая подпись для каждой площадки. Опубликовано пока ничего не было; публикация — только после «да» владельца.</div></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">${ic('x')}</button></div>
+    <div class="modal-body">
+      <div class="seg-control caption-tabs" role="tablist" aria-label="Площадка">${capTabsHtml(active, 'reel-platform-tab')}</div>
+      ${body}
+      <div class="platform-file"><b>Мастер для всех площадок:</b> 04_Content/media/reels/SZR_vertical_1080x1920_pravila_real.mp4 — только вертикаль 1080×1920, 60 fps, 54,35 МБ, реальный геймплей.<br><b>Обложка:</b> SZR_vertical_cover_1080x1920_real.jpg · <b>Постер:</b> SZR_vertical_poster_frame_1080x1920_real.jpg<br><b>Фактчек:</b> доступны 3 героя, ещё 3 — скоро; 2 режима; 6 предметов снаряжения; 5 навыков в Ангаре; есть реклама с вознаграждением и внутриигровые покупки. Не писать «без рекламы» и «офлайн».</div>
+    </div>
+    <div class="modal-actions form-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="close-modal">${ic('check')} Готово</button></div>
+  </div></div>`;
   $('#modal-root').innerHTML = html; updateBodyLock();
 }
 function closeSearchInternal() {
@@ -1932,7 +2120,7 @@ function resetChecklist(listId) {
   saveState(); rerender(true); toast('Отметки сброшены');
 }
 function exportBackup() {
-  const payload = { app: 'zgames-workdesk', version: 2, exportedAt: new Date().toISOString(), overlay: state };
+  const payload = { app: 'zgames-workdesk', version: 3, exportedAt: new Date().toISOString(), overlay: state };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const a = document.createElement('a'); const url = URL.createObjectURL(blob);
   a.href = url; a.download = 'zgames-workdesk-backup-' + todayKey() + '.json';
@@ -1943,19 +2131,29 @@ async function importBackupFile(file) {
   try {
     const text = await file.text(); const parsed = JSON.parse(text); const imported = parsed.overlay || parsed.state || parsed;
     if (!imported || typeof imported !== 'object' || (!('checks' in imported) && !('notes' in imported) && !('calendar' in imported) && !('itemOverrides' in imported) && !('customItems' in imported) && !('settings' in imported))) throw new Error('bad backup');
-    if (!window.confirm('Заменить локальные изменения данными из резервной копии? Текущие отметки, заметки, доски и настройки будут перезаписаны.')) return;
-    state = Object.assign(blankState(), imported);
-    state.settings = Object.assign(blankState().settings, imported.settings || {});
-    ['checks', 'calendar', 'film', 'pr', 'itemOverrides', 'customItems', 'deletedItems', 'deletedCalendar', 'calendarCustom', 'checklistMeta', 'checkEdits', 'checkDeleted', 'deletedLists', 'collections', 'filmMeta'].forEach(k => { if (!state[k] || typeof state[k] !== 'object' || Array.isArray(state[k]) && k !== 'customItems' && k !== 'calendarCustom') state[k] = blankState()[k] || state[k]; });
-    if (!Array.isArray(state.customItems)) state.customItems = []; if (!Array.isArray(state.calendarCustom)) state.calendarCustom = []; if (!Array.isArray(state.customLists)) state.customLists = []; if (!Array.isArray(state.activity)) state.activity = [];
-    applyTheme(state.theme || 'dark'); saveState(); searchIndexCache = null; renderView(); toast('Данные из копии загружены');
+    if (!window.confirm('Заменить локальные изменения данными из резервной копии? Текущие отметки, заметки, доски и настройки будут перезаписаны, но сначала сохранятся в резервных копиях браузера.')) return;
+    createSnapshot('перед импортом', true);
+    state = normalizeState(imported);
+    applyTheme(state.theme || 'dark'); saveState(); searchIndexCache = null; renderView(); toast('Данные из копии загружены · прежняя версия — в резервных копиях');
   } catch (e) { toast('Не получилось импортировать: файл повреждён или это не резервная копия', 'error'); }
 }
 function resetLocal() {
-  if (!window.confirm('Сбросить ВСЕ локальные изменения: доски, задачи, планы, события, отметки, статусы, заметки, чек-листы, PR и фильм? Действие нельзя отменить.')) return;
-  try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+  if (!window.confirm('Сбросить ВСЕ локальные изменения: доски, задачи, планы, события, отметки, статусы, заметки, чек-листы, PR и фильм? Текущая версия сначала сохранится в резервных копиях браузера — её можно будет восстановить в Настройках.')) return;
+  createSnapshot('перед сбросом', true);
   const theme = document.documentElement.getAttribute('data-theme') || 'dark';
-  state = blankState(); state.theme = theme; applyTheme(theme); saveState(); searchIndexCache = null; renderView(); toast('Локальные изменения сброшены');
+  try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+  state = blankState(); state.theme = theme; applyTheme(theme); saveState(); searchIndexCache = null; renderView(); rerender(true); toast('Локальные изменения сброшены · прежняя версия сохранена в резервных копиях');
+}
+function restoreBackupById(id) {
+  const bk = getBackups().find(x => x.id === id); if (!bk) { toast('Резервная копия не найдена', 'error'); return; }
+  if (!window.confirm('Восстановить состояние от ' + formatBackupTime(bk.at) + ' («' + bk.reason + '»)? Текущее состояние сначала сохранится в резервных копиях.')) return;
+  createSnapshot('перед восстановлением', true);
+  state = normalizeState(JSON.parse(JSON.stringify(bk.state))); applyTheme(state.theme || 'dark'); saveState(); searchIndexCache = null; closeModalInternal(); renderChrome(); renderView(); rerender(true); toast('Восстановлено состояние от ' + formatBackupTime(bk.at));
+}
+function downloadBackupById(id) {
+  const bk = getBackups().find(x => x.id === id); if (!bk) { toast('Копия не найдена', 'error'); return; }
+  const payload = { app: 'zgames-workdesk', version: 3, exportedAt: new Date().toISOString(), backupAt: bk.at, reason: bk.reason, overlay: bk.state };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }); const a = document.createElement('a'); const url = URL.createObjectURL(blob); a.href = url; a.download = 'zgames-workdesk-backup-' + String(bk.at || '').slice(0, 10) + '.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1200); toast('Копия скачана');
 }
 function updateTheme(value) { applyTheme(value); saveState(); rerender(true); }
 function openNewChecklistModal() {
@@ -1969,10 +2167,13 @@ function saveItemFromForm(form) {
   const vals = { title, type, status: form.elements.status.value, date: form.elements.date.value || '', dueDate: form.elements.dueDate.value || '', time: form.elements.time.value || '', priority: form.elements.priority.value || 'medium', recurrence: form.elements.recurrence.value || 'none', tags: (form.elements.tags.value || '').split(',').map(x => x.trim()).filter(Boolean), link: (form.elements.link.value || '').trim(), note: form.elements.note.value || '', pinned: !!form.elements.pinned.checked };
   if (!statusList(type).some(s => s.id === vals.status)) vals.status = firstStatus(type);
   if (!old) {
+    const dupNew = findDuplicateAnywhere(title, '');
+    if (dupNew) { toast('Такая карточка уже есть: «' + dupNew.title + '» (' + typeLabel(dupNew.type) + ') — дубли не создаём', 'error'); return; }
     const it = createItem(vals); logActivity('Создано: ' + typeLabel(it.type) + ' «' + it.title + '»' + ((it.dueDate || it.date) ? ' · ' + formatCalDate(it.dueDate || it.date) : ''), 'create'); saveState();
     closeModalInternal(); rerender(true); toast('Создано: ' + typeLabel(it.type) + ' «' + it.title + '»'); return;
   }
   const typeChanged = old.type !== type;
+  if (typeChanged || normCardTitle(old.title) !== normCardTitle(title)) { const dupEdit = findDuplicateAnywhere(title, orig); if (dupEdit) { toast('Уже есть карточка «' + dupEdit.title + '» (' + typeLabel(dupEdit.type) + ') — дубли не создаём', 'error'); return; } }
   const patch = Object.assign({}, vals); delete patch.status;
   if (typeChanged) {
     patch.status = vals.status; patch.completedAt = isTerminalStatus(type, vals.status) ? (old.completedAt || new Date().toISOString()) : '';
@@ -2064,8 +2265,12 @@ function handleClick(e) {
     if (act === 'close-modal') { closeModalInternal(); return; }
     if (act === 'new-note') { createNote(); return; }
     if (act === 'open-film') { openFilmModal(actEl.dataset.filmId); return; }
+    if (act === 'film-platform-tab') { activeFilmPlatform = actEl.dataset.platform || 'youtube'; if (activeFilmId) openFilmModal(activeFilmId); return; }
+    if (act === 'open-reel-captions') { openReelCaptionsModal(actEl.dataset.platform || 'instagram'); return; }
+    if (act === 'reel-platform-tab') { openReelCaptionsModal(actEl.dataset.platform || 'instagram'); return; }
     if (act === 'toggle-film') { const id = actEl.dataset.filmId, pf = actEl.dataset.platform; const part = getFilmParts().find(x => x.id === id); if (!part) return; filmState(part); const cur = filmState(part); const next = !cur[pf]; setFilmState(id, { [pf]: next }); rerender(true); if (activeFilmId === id && $('#modal-root .drawer')) openFilmModal(id); const labels = { youtube: 'YouTube', vk: 'VK', instagram: 'Instagram', telegram: 'Telegram' }; toast(next ? 'Отмечено: ' + labels[pf] + ' · часть ' + part.n : 'Снята отметка: ' + labels[pf] + ' · часть ' + part.n); return; }
     if (act === 'new-item') { openItemModal(null, { type: actEl.dataset.itemType || 'task', status: actEl.dataset.itemStatus || '', today: actEl.dataset.defaultToday === '1' }); return; }
+    if (act === 'convert-item') { convertItem(actEl.dataset.itemId, actEl.dataset.targetType); return; }
     if (act === 'edit-item') { openItemModal(actEl.dataset.itemId); return; }
     if (act === 'delete-item') {
       const it = findItem(actEl.dataset.itemId); if (!it) return;
@@ -2144,6 +2349,9 @@ function handleClick(e) {
     if (act === 'copy-note') { const n = getNotes().find(x => x.id === actEl.dataset.noteId); if (n) copyText((n.title || '') + '\n\n' + (n.body || ''), 'Заметка скопирована'); return; }
     if (act === 'delete-note') { deleteSelectedNote(actEl.dataset.noteId); return; }
     if (act === 'export-backup') { exportBackup(); return; }
+    if (act === 'snapshot-backup') { const snap = createSnapshot('вручную', true); if (currentView === 'settings') rerender(true); toast(snap ? 'Снимок сохранён · ' + formatBackupTime(snap.at) : 'Не удалось создать снимок', snap ? '' : 'error'); return; }
+    if (act === 'restore-backup') { restoreBackupById(actEl.dataset.backupId); return; }
+    if (act === 'download-backup') { downloadBackupById(actEl.dataset.backupId); return; }
     if (act === 'import-backup') { const f = $('#import-file'); if (f) f.click(); return; }
     if (act === 'reset-local') { resetLocal(); return; }
     if (act === 'set-theme') { updateTheme(actEl.dataset.themeValue || 'dark'); return; }
@@ -2269,6 +2477,7 @@ function handleDrop(e) {
 function handleDragEnd() { dragItemId = null; document.querySelectorAll('.kcol.dragover').forEach(x => x.classList.remove('dragover')); document.querySelectorAll('.kcard.dragging').forEach(x => x.classList.remove('dragging')); }
 async function init() {
   applyTheme(state.theme || 'dark');
+  setupSync();
   $('#unlock-form').addEventListener('submit', handleSubmit);
   $('#search-btn').addEventListener('click', openSearch);
   $('#theme-btn').addEventListener('click', toggleTheme);

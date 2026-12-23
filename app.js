@@ -139,7 +139,8 @@ let ui = { cal: { week: 'all', type: 'all', status: 'all', search: '' }, notes: 
 async function hydrateFromIDB() {
   try {
     const remote = await idbGet('state'); let saved = getBackups(); const rb = await idbGet('backups');
-    if (Array.isArray(rb) && rb.length) { const map = new Map(); [...saved, ...rb].forEach(b => { if (b && b.id && b.state && !map.has(b.id)) map.set(b.id, b); }); saved = [...map.values()].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 24); persistBackups(saved); }
+    if (Array.isArray(rb) && rb.length) { const map = new Map(); [...saved, ...rb].forEach(b => { if (b && b.id && b.state && !map.has(b.id)) map.set(b.id, b); }); saved = [...map.values()].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 24); }
+    if (saved.length) persistBackups(saved);
     if (remote && typeof remote === 'object') {
       const localAt = state.updatedAt || ''; const remoteAt = remote.updatedAt || '';
       if (!localAt || (remoteAt && remoteAt > localAt)) { state = normalizeState(remote); applyTheme(state.theme || 'dark'); try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} renderChrome(); renderView(); toast('Восстановлены последние изменения из локального зеркала'); }

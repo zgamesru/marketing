@@ -52,6 +52,16 @@ const ICON_PATHS = {
   refresh: '<path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5"/>',
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>'
 };
+
+Object.assign(ICON_PATHS, {
+  columns: '<rect x="3" y="3" width="5" height="18" rx="1.5"/><rect x="10" y="3" width="5" height="12" rx="1.5"/><rect x="17" y="3" width="4" height="16" rx="1.5"/>',
+  zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/>',
+  repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  flag: '<path d="M4 22V4"/><path d="M4 4h12l-2 4 2 4H4"/>',
+  grip: '<circle cx="9" cy="6" r="1" fill="currentColor"/><circle cx="15" cy="6" r="1" fill="currentColor"/><circle cx="9" cy="12" r="1" fill="currentColor"/><circle cx="15" cy="12" r="1" fill="currentColor"/><circle cx="9" cy="18" r="1" fill="currentColor"/><circle cx="15" cy="18" r="1" fill="currentColor"/>',
+  arrowLeft: '<path d="M19 12H5m0 0 6-6m-6 6 6 6"/>',
+  move: '<path d="M5 9 2 12l3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>'
+});
 function ic(name, cls) {
   return '<svg class="ic ' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON_PATHS[name] || '') + '</svg>';
 }
@@ -67,11 +77,11 @@ function attr(v) { return esc(v); }
 function trunc(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s; }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 function saveState() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {} if (typeof searchIndexCache !== 'undefined') searchIndexCache = null; }
-function blankState() { return { checks: {}, calendar: {}, film: {}, pr: {}, notes: null, customLists: [], extraItems: {}, theme: 'dark' }; }
+function blankState() { return { checks: {}, calendar: {}, film: {}, pr: {}, notes: null, customLists: [], extraItems: {}, theme: 'dark', itemOverrides: {}, customItems: [], deletedItems: {}, calendarCustom: [], deletedCalendar: {}, checklistMeta: {}, checkEdits: {}, checkDeleted: {}, deletedLists: {}, collections: {}, filmMeta: {}, settings: { autoRepeat: true, focusOverdue: true, focusPublications: true, focusChecklist: true }, activity: [] }; }
 function readState() {
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-    if (raw && typeof raw === 'object') return Object.assign(blankState(), raw);
+    if (raw && typeof raw === 'object') { const st = Object.assign(blankState(), raw); st.settings = Object.assign(blankState().settings, raw.settings || {}); if (!st.collections || typeof st.collections !== 'object') st.collections = {}; if (!Array.isArray(st.activity)) st.activity = []; return st; }
   } catch (e) {}
   return blankState();
 }
@@ -79,10 +89,11 @@ let state = readState();
 let data = null;
 let vaultObj = null;
 let currentView = 'overview';
-let ui = { cal: { week: 'all', type: 'all', status: 'all', search: '' }, notes: { search: '', selectedId: null, justCreated: false }, media: { search: '' }, channels: { type: 'all', priority: 'all', search: '' }, docs: { search: '', folder: 'all' }, checklistId: 'release', searchIndex: 0, searchResults: [] };
+let ui = { cal: { week: 'all', type: 'all', status: 'all', search: '' }, notes: { search: '', selectedId: null, justCreated: false }, media: { search: '' }, channels: { type: 'all', priority: 'all', search: '' }, docs: { search: '', folder: 'all' }, checklistId: 'release', searchIndex: 0, searchResults: [], boards: { current: 'tasks', view: { tasks: 'status', plans: 'status', events: 'status' }, dateField: { tasks: 'dueDate', plans: 'date', events: 'date' }, search: '', priority: 'all' } };
 
 const VIEW_META = {
   overview: { title: 'Обзор', eyebrow: 'РАБОЧИЙ СТОЛ', icon: 'grid' },
+  boards: { title: 'Доски', eyebrow: 'ЗАДАЧИ · ПЛАНЫ · СОБЫТИЯ', icon: 'columns' },
   publications: { title: 'Публикации', eyebrow: 'КОНТЕНТ И РЕЛИЗЫ', icon: 'send' },
   checklists: { title: 'Чек-листы', eyebrow: 'КОНТРОЛЬ ЗАДАЧ', icon: 'checks' },
   notes: { title: 'Заметки', eyebrow: 'ИДЕИ И ПАМЯТКИ', icon: 'note' },
@@ -93,6 +104,7 @@ const VIEW_META = {
 };
 const NAV_MAIN = [
   { id: 'overview', label: 'Обзор', icon: 'grid' },
+  { id: 'boards', label: 'Доски', icon: 'columns' },
   { id: 'publications', label: 'Публикации', icon: 'send' },
   { id: 'checklists', label: 'Чек-листы', icon: 'checks' },
   { id: 'notes', label: 'Заметки', icon: 'note' }
@@ -311,7 +323,7 @@ function isChecked(item) {
 function setChecked(id, val) { state.checks[id] = !!val; saveState(); }
 function calState(item) {
   const s = state.calendar[item.id] || {};
-  return { stage: s.stage || item.initialStage || 'planned', url: s.url || '', note: s.note || '' };
+  return { stage: s.stage || item.stage || item.initialStage || 'planned', url: s.url !== undefined ? s.url : (item.url || ''), note: s.note !== undefined ? s.note : (item.notes || '') };
 }
 function setCalState(id, patch) {
   const cur = Object.assign({}, state.calendar[id] || {});
@@ -326,7 +338,7 @@ function setFilmState(id, patch) {
   Object.assign(cur, patch); state.film[id] = cur; saveState();
 }
 function filmDoneCount(part) { const s = filmState(part); return FILM_PLATFORMS.reduce((a, p) => a + (s[p.id] ? 1 : 0), 0); }
-function filmTotalDone() { return data.filmParts.reduce((a, p) => a + filmDoneCount(p), 0); }
+function filmTotalDone() { return getFilmParts().reduce((a, p) => a + filmDoneCount(p), 0); }
 function getNotes() {
   if (!Array.isArray(state.notes)) return data.notes.map(n => Object.assign({}, n, { tags: (n.tags || []).slice() }));
   return state.notes;
@@ -334,14 +346,6 @@ function getNotes() {
 function ensureNotes() {
   if (!Array.isArray(state.notes)) state.notes = data.notes.map(n => Object.assign({}, n, { tags: (n.tags || []).slice() }));
   return state.notes;
-}
-function getChecklists() {
-  const out = data.checklists.map(c => {
-    const extra = (state.extraItems && state.extraItems[c.id]) || [];
-    return Object.assign({}, c, { items: c.items.concat(extra), custom: false });
-  });
-  const custom = (state.customLists || []).map(l => ({ id: l.id, title: l.title, description: l.description || 'Пользовательский чек-лист', icon: 'check', items: l.items || [], custom: true }));
-  return out.concat(custom);
 }
 function checklistProgress(list) {
   const done = list.items.filter(i => isChecked(i)).length;
@@ -363,10 +367,296 @@ function setPrState(id, patch) {
   Object.assign(cur, patch); state.pr[id] = cur; saveState();
 }
 
+/* ---------- planner / editable collections helpers ---------- */
+const COLLECTION_MAP = { channels: 'channels', published: 'published', prWave: 'prWave', prDirectory: 'prDirectory', prArticles: 'prArticles', filmParts: 'filmParts' };
+function baseCollection(kind) { return data[COLLECTION_MAP[kind]] || []; }
+function getColl(kind) { const c = state.collections && state.collections[kind]; return Array.isArray(c) ? c : baseCollection(kind); }
+function ensureColl(kind) {
+  if (!state.collections || typeof state.collections !== 'object') state.collections = {};
+  if (!Array.isArray(state.collections[kind])) state.collections[kind] = JSON.parse(JSON.stringify(baseCollection(kind)));
+  return state.collections[kind];
+}
+function saveColl(kind) { saveState(); searchIndexCache = null; }
+function getFilmParts() { return getColl('filmParts'); }
+function addDays(ymd, days) { if (!ymd) return ''; const d = parseYmd(ymd); d.setDate(d.getDate() + days); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+function diffDays(a, b) { return Math.round((parseYmd(a) - parseYmd(b)) / 86400000); }
+function weekForDate(date) { if (!date) return ''; const diff = diffDays(date, '2026-12-22'); if (diff < 0) return 'W0'; return 'W' + (Math.floor(diff / 7) + 1); }
+function allCalendar() {
+  const base = data['calendar'] || []; const del = state.deletedCalendar || {}; const out = [];
+  base.forEach(b => { if (del[b.id]) return; const ov = (state.calendar || {})[b.id] || {}; out.push(Object.assign({}, b, ov)); });
+  (state.calendarCustom || []).forEach(c => { const ov = (state.calendar || {})[c.id] || {}; out.push(Object.assign({}, c, ov)); });
+  return out.map(it => {
+    const w = weekForDate(it.date); if (w) it.week = w;
+    if (!Array.isArray(it.platforms)) it.platforms = String(it.platforms || '').split(/[;,]/).map(x => x.trim()).filter(Boolean);
+    it.stage = it.stage || it.initialStage || 'planned';
+    it.caption = it.caption || ''; it.body = it.body || '';
+    return it;
+  });
+}
+function updateCalendarItem(id, patch) {
+  const exists = (data['calendar'] || []).some(x => x.id === id) || (state.calendarCustom || []).some(x => x.id === id);
+  if (!exists) return;
+  if (!state.calendar) state.calendar = {}; state.calendar[id] = Object.assign({}, state.calendar[id] || {}, patch);
+  saveState();
+}
+function createCalendarItem(fields) {
+  const tk = todayKey(); const now = new Date().toISOString(); const id = 'cal-' + Date.now();
+  const item = Object.assign({ id, date: tk, timeMsk: '12:00', type: 'Текстовый пост', pillar: 'D Студия и разработка', title: 'Новая публикация', format: '', durationSec: '', platforms: ['Instagram'], source: '', cta: '', initialStatus: '', initialStage: 'planned', stage: 'planned', notes: '', body: '', caption: '', contentDoc: '04_Content/posts.md', url: '', createdAt: now, updatedAt: now }, fields || {});
+  if (!Array.isArray(state.calendarCustom)) state.calendarCustom = [];
+  state.calendarCustom.push(item); saveState(); return item;
+}
+function deleteCalendarItem(id) {
+  if ((data['calendar'] || []).some(x => x.id === id)) { if (!state.deletedCalendar) state.deletedCalendar = {}; state.deletedCalendar[id] = true; if (state.calendar) delete state.calendar[id]; }
+  else { state.calendarCustom = (state.calendarCustom || []).filter(x => x.id !== id); if (state.calendar) delete state.calendar[id]; }
+  saveState();
+}
+function duplicateCalendarItem(id) {
+  const src = allCalendar().find(x => x.id === id); if (!src) return null;
+  const now = new Date().toISOString(); const copy = JSON.parse(JSON.stringify(src));
+  copy.id = 'cal-' + Date.now(); copy.title = src.title + ' (копия)'; copy.stage = 'planned'; copy.initialStage = 'planned'; copy.initialStatus = ''; copy.url = ''; copy.createdAt = now; copy.updatedAt = now;
+  if (!Array.isArray(state.calendarCustom)) state.calendarCustom = [];
+  state.calendarCustom.push(copy); saveState(); return copy;
+}
+function postponeCalendar(id, days) {
+  const it = allCalendar().find(x => x.id === id); if (!it) return;
+  const d = addDays(it.date || todayKey(), days); updateCalendarItem(id, { date: d });
+  logActivity('Публикация «' + it.title + '» перенесена на ' + formatCalDate(d), 'move'); saveState(); return d;
+}
+function logActivity(text, kind) { if (!Array.isArray(state.activity)) state.activity = []; state.activity.unshift({ at: new Date().toISOString(), text: String(text || ''), kind: kind || 'auto' }); if (state.activity.length > 60) state.activity.length = 60; }
+function updateChecklistItemFields(itemId, patch) { if (!state.checkEdits) state.checkEdits = {}; state.checkEdits[itemId] = Object.assign({}, state.checkEdits[itemId] || {}, patch); saveState(); }
+function deleteChecklistItemById(itemId) { if (!state.checkDeleted) state.checkDeleted = {}; state.checkDeleted[itemId] = true; delete state.checks[itemId]; saveState(); }
+function updateChecklistMeta(listId, patch) { if (!state.checklistMeta) state.checklistMeta = {}; state.checklistMeta[listId] = Object.assign({}, state.checklistMeta[listId] || {}, patch); saveState(); }
+function deleteChecklistById(listId) { if (!state.deletedLists) state.deletedLists = {}; state.deletedLists[listId] = true; saveState(); }
+function getChecklists() {
+  const deletedLists = state.deletedLists || {}; const meta = state.checklistMeta || {}; const edits = state.checkEdits || {}; const delItems = state.checkDeleted || {};
+  const applyEdits = (raw) => {
+    if (!raw || delItems[raw.id]) return null;
+    const e = edits[raw.id] || {};
+    return Object.assign({}, raw, { text: e.text !== undefined ? e.text : raw.text, hint: e.hint !== undefined ? e.hint : raw.hint, dueDate: e.dueDate !== undefined ? e.dueDate : (raw.dueDate || '') });
+  };
+  const out = [];
+  (data.checklists || []).forEach(c => {
+    if (deletedLists[c.id]) return; const m = meta[c.id] || {};
+    const base = (c.items || []).map(applyEdits).filter(Boolean);
+    const extra = ((state.extraItems || {})[c.id] || []).map(applyEdits).filter(Boolean);
+    out.push(Object.assign({}, c, { title: m.title !== undefined ? m.title : c.title, description: m.description !== undefined ? m.description : c.description, icon: m.icon || c.icon, items: base.concat(extra), custom: false }));
+  });
+  (state.customLists || []).forEach(l => {
+    if (deletedLists[l.id]) return; const m = meta[l.id] || {};
+    const items = (l.items || []).map(applyEdits).filter(Boolean);
+    out.push(Object.assign({}, l, { title: m.title !== undefined ? m.title : l.title, description: m.description !== undefined ? m.description : (l.description || 'Пользовательский чек-лист'), icon: m.icon || l.icon || 'check', items, custom: true }));
+  });
+  return out;
+}
+
+/* ---------- planner boards / automation ---------- */
+const BOARD_DEFS = {
+  tasks: { key: 'tasks', type: 'task', title: 'Задачи', singular: 'Задача', icon: 'checks', accent: 'teal', defaultDateField: 'dueDate', dateFields: [{ id: 'dueDate', label: 'Срок' }, { id: 'date', label: 'Плановая дата' }], desc: 'Личные дела и шаги. Перетаскивай по статусам или по датам; выполняй и повторяй.' },
+  plans: { key: 'plans', type: 'plan', title: 'Планы', singular: 'План', icon: 'flag', accent: 'orange', defaultDateField: 'date', dateFields: [{ id: 'date', label: 'Плановая дата' }, { id: 'dueDate', label: 'Дедлайн' }], desc: 'Публикации, запуски и инициативы. Плановая дата и дедлайн редактируются; статусы — от идеи до выполнения.' },
+  events: { key: 'events', type: 'event', title: 'События', singular: 'Событие', icon: 'calendar', accent: 'pink', defaultDateField: 'date', dateFields: [{ id: 'date', label: 'Дата события' }, { id: 'dueDate', label: 'Дедлайн' }], desc: 'Встречи, отчёты, проверки и напоминания. Повторяющиеся события сами переезжают на следующую дату.' }
+};
+const BOARD_ORDER = ['tasks', 'plans', 'events'];
+const STATUS_DEFS = {
+  task: [
+    { id: 'todo', label: 'К выполнению', tone: 'muted', terminal: false },
+    { id: 'doing', label: 'В работе', tone: 'blue', terminal: false },
+    { id: 'waiting', label: 'Ждёт', tone: 'orange', terminal: false },
+    { id: 'done', label: 'Готово', tone: 'green', terminal: true }
+  ],
+  plan: [
+    { id: 'idea', label: 'Идея', tone: 'violet', terminal: false },
+    { id: 'doing', label: 'В работе', tone: 'blue', terminal: false },
+    { id: 'ready', label: 'Готово к запуску', tone: 'teal', terminal: false },
+    { id: 'scheduled', label: 'Запланировано', tone: 'orange', terminal: false },
+    { id: 'done', label: 'Выполнено', tone: 'green', terminal: true },
+    { id: 'paused', label: 'Пауза', tone: 'muted', terminal: false }
+  ],
+  event: [
+    { id: 'planned', label: 'Запланировано', tone: 'muted', terminal: false },
+    { id: 'confirmed', label: 'Подтверждено', tone: 'blue', terminal: false },
+    { id: 'done', label: 'Проведено', tone: 'green', terminal: true },
+    { id: 'cancelled', label: 'Отменено', tone: 'red', terminal: true }
+  ]
+};
+const PRIORITIES = {
+  urgent: { label: 'Срочно', tone: 'red', rank: 0, pill: 'pill-red' },
+  high: { label: 'Высокий', tone: 'orange', rank: 1, pill: 'pill-orange' },
+  medium: { label: 'Средний', tone: 'blue', rank: 2, pill: 'pill-blue' },
+  low: { label: 'Низкий', tone: 'muted', rank: 3, pill: '' }
+};
+const RECURRENCES = {
+  none: { label: 'Не повторять' },
+  daily: { label: 'Каждый день' },
+  weekdays: { label: 'По будням' },
+  weekly: { label: 'Каждую неделю' },
+  monthly: { label: 'Каждый месяц' }
+};
+function ymdOf(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+function statusList(type) { return STATUS_DEFS[type] || STATUS_DEFS.task; }
+function firstStatus(type) { return statusList(type)[0].id; }
+function statusInfo(type, status) { return statusList(type).find(s => s.id === status) || statusList(type)[0]; }
+function isTerminalStatus(type, status) { const s = statusList(type).find(x => x.id === status); return !!(s && s.terminal); }
+function typeLabel(type) { return type === 'plan' ? 'План' : type === 'event' ? 'Событие' : 'Задача'; }
+function priorityInfo(p) { return PRIORITIES[p] || PRIORITIES.medium; }
+function recurrenceLabel(r) { return (RECURRENCES[r] || RECURRENCES.none).label; }
+function boardOfType(type) { return type === 'plan' ? 'plans' : type === 'event' ? 'events' : 'tasks'; }
+function newItemId(type) { return type + '-' + Date.now() + '-' + Math.floor(Math.random() * 900 + 100); }
+function getItems() {
+  const base = (data['workspace'] && data['workspace'].items) || []; const over = state.itemOverrides || {}; const del = state.deletedItems || {}; const out = [];
+  base.forEach(b => { if (del[b.id]) return; const ov = over[b.id] || {}; out.push(Object.assign({}, b, ov, { tags: Array.isArray(ov.tags) ? ov.tags : (b.tags || []) })); });
+  (state.customItems || []).forEach(c => out.push(Object.assign({}, c, { tags: c.tags || [] })));
+  return out;
+}
+function findItem(id) { return getItems().find(x => x.id === id) || null; }
+function updateItem(id, patch) {
+  if (!id) return;
+  const now = new Date().toISOString(); const p = Object.assign({ updatedAt: now }, patch || {});
+  const isBase = ((data['workspace'] && data['workspace'].items) || []).some(x => x.id === id);
+  if (isBase) { if (!state.itemOverrides) state.itemOverrides = {}; state.itemOverrides[id] = Object.assign({}, state.itemOverrides[id] || {}, p); }
+  else { const idx = (state.customItems || []).findIndex(x => x.id === id); if (idx >= 0) Object.assign(state.customItems[idx], p); }
+  saveState();
+}
+function saveCustomItem(item) {
+  if (!Array.isArray(state.customItems)) state.customItems = [];
+  const idx = state.customItems.findIndex(x => x.id === item.id);
+  if (idx >= 0) state.customItems[idx] = item; else state.customItems.push(item);
+  saveState();
+}
+function createItem(fields) {
+  const now = new Date().toISOString(); const type = fields.type || 'task';
+  const item = Object.assign({ id: newItemId(type), type, title: 'Без названия', status: firstStatus(type), date: '', dueDate: '', time: '', priority: 'medium', recurrence: 'none', tags: [], note: '', pinned: false, link: '', createdAt: now, updatedAt: now, completedAt: '' }, fields || {});
+  if (!statusList(type).some(s => s.id === item.status)) item.status = firstStatus(type);
+  if (!PRIORITIES[item.priority]) item.priority = 'medium';
+  if (!RECURRENCES[item.recurrence]) item.recurrence = 'none';
+  if (!Array.isArray(item.tags)) item.tags = String(item.tags || '').split(',').map(x => x.trim()).filter(Boolean);
+  if (isTerminalStatus(type, item.status) && !item.completedAt) item.completedAt = now;
+  saveCustomItem(item); return item;
+}
+function deleteItemRaw(id) {
+  const isBase = ((data['workspace'] && data['workspace'].items) || []).some(x => x.id === id);
+  if (isBase) { if (!state.deletedItems) state.deletedItems = {}; state.deletedItems[id] = true; if (state.itemOverrides) delete state.itemOverrides[id]; }
+  else state.customItems = (state.customItems || []).filter(x => x.id !== id);
+  saveState();
+}
+function itemTargetDate(it) { return it.dueDate || it.date || ''; }
+function isOverdueItem(it) {
+  if (!it || isTerminalStatus(it.type, it.status)) return false;
+  const target = itemTargetDate(it); return !!(target && target < todayKey());
+}
+function isTodayItem(it) { if (!it || isTerminalStatus(it.type, it.status)) return false; const tk = todayKey(); return it.date === tk || it.dueDate === tk; }
+function overdueDays(it) { const t = itemTargetDate(it); return t ? Math.max(0, -diffDays(t, todayKey())) : 0; }
+function nextRecurrenceDate(anchor, rec) {
+  if (!anchor || !rec || rec === 'none') return '';
+  const d = parseYmd(anchor);
+  if (rec === 'daily') d.setDate(d.getDate() + 1);
+  else if (rec === 'weekly') d.setDate(d.getDate() + 7);
+  else if (rec === 'weekdays') { do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6); }
+  else if (rec === 'monthly') { const day = d.getDate(); const m = d.getMonth(); d.setDate(1); d.setMonth(m + 1); const dim = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(); d.setDate(Math.min(day, dim)); }
+  else return '';
+  return ymdOf(d);
+}
+function applyStatusChange(id, newStatus, silent) {
+  const it = findItem(id); if (!it) return null;
+  if (it.status === newStatus) return { item: it, changed: false };
+  const oldLabel = statusInfo(it.type, it.status).label; const newLabel = statusInfo(it.type, newStatus).label;
+  const now = new Date().toISOString(); const patch = { status: newStatus, updatedAt: now };
+  const terminal = isTerminalStatus(it.type, newStatus);
+  patch.completedAt = terminal ? now : '';
+  let repeatNext = '';
+  if (terminal && newStatus === 'done' && state.settings.autoRepeat !== false && it.recurrence && it.recurrence !== 'none') {
+    const anchor = it.type === 'event' ? (it.date || it.dueDate) : (it.dueDate || it.date);
+    const next = nextRecurrenceDate(anchor, it.recurrence);
+    if (next) {
+      patch.status = firstStatus(it.type); patch.completedAt = ''; patch.lastDoneAt = now;
+      if (it.type === 'event') { if (it.date) patch.date = next; else patch.dueDate = next; if (it.dueDate && it.dueDate === anchor) patch.dueDate = next; }
+      else { if (it.dueDate) patch.dueDate = next; else patch.date = next; if (it.date && it.date === anchor) patch.date = next; }
+      repeatNext = next;
+    }
+  }
+  updateItem(id, patch);
+  if (repeatNext) {
+    logActivity('Повтор: «' + it.title + '» → ' + formatCalDate(repeatNext), 'repeat'); saveState();
+    if (!silent) toast('Повтор: «' + it.title + '» перенесено на ' + formatCalDate(repeatNext));
+    return { item: findItem(id), repeatNext };
+  }
+  logActivity('Статус: «' + it.title + '» — ' + oldLabel + ' → ' + newLabel, 'status'); saveState();
+  if (!silent) toast('«' + it.title + '» → ' + newLabel);
+  return { item: findItem(id) };
+}
+function postponeItemById(id, days) {
+  const it = findItem(id); if (!it) return '';
+  const tk = todayKey(); const shift = y => y ? addDays(y, days) : ''; const patch = { pinned: false };
+  if (it.type === 'event') {
+    if (it.date) patch.date = shift(it.date); if (it.dueDate) patch.dueDate = shift(it.dueDate);
+    if (!it.date && !it.dueDate) patch.date = addDays(tk, days);
+  } else {
+    if (it.dueDate) patch.dueDate = shift(it.dueDate); else if (it.date) patch.date = shift(it.date);
+    if (it.date && it.date === tk) patch.date = shift(it.date);
+    if (!it.dueDate && !it.date) patch.dueDate = addDays(tk, days);
+  }
+  updateItem(id, patch);
+  const nd = patch.dueDate || patch.date || addDays(tk, days);
+  logActivity('Перенос: «' + it.title + '» → ' + formatCalDate(nd), 'move'); saveState();
+  return nd;
+}
+function moveItemDate(id, field, value) {
+  const it = findItem(id); if (!it) return;
+  const label = (BOARD_DEFS[boardOfType(it.type)].dateFields.find(f => f.id === field) || { label: 'Дата' }).label;
+  updateItem(id, { [field]: value || '' });
+  logActivity('Дата: «' + it.title + '» · ' + label + ' → ' + (value ? formatCalDate(value) : 'без даты'), 'move'); saveState();
+}
+function nextEventInfo() {
+  const tk = todayKey();
+  const ev = getItems().filter(x => x.type === 'event' && !isTerminalStatus('event', x.status) && x.date && x.date >= tk).sort((a, b) => (a.date + ' ' + (a.time || '99:99')).localeCompare(b.date + ' ' + (b.time || '99:99')));
+  if (!ev.length) return null; return { item: ev[0], date: ev[0].date, time: ev[0].time || '' };
+}
+function parseQuickText(text) {
+  let s = String(text || '').replace(/\s+/g, ' ').trim(); const out = { title: '', tags: [], priority: '', date: '', time: '' }; const tk = todayKey();
+  const setYmd = y => { if (!out.date && y) out.date = y; };
+  s = s.replace(/(^|\s)#([A-Za-zА-Яа-яЁё0-9_-]{2,})/g, (m, pre, tag) => { out.tags.push(tag); return pre; });
+  s = s.replace(/(^|\s)!(срочно|высокий|важно|средний|низкий|1|2|3)(?=\s|$)/gi, (m, pre, p) => { const x = p.toLowerCase(); out.priority = (x === 'срочно' || x === '1') ? 'urgent' : (x === 'высокий' || x === 'важно' || x === '2') ? 'high' : x === 'средний' ? 'medium' : 'low'; return pre; });
+  s = s.replace(/(^|\s)(?:в\s+)?([01]?\d|2[0-3]):([0-5]\d)(?=\s|$)/i, (m, pre, h, mi) => { if (!out.time) out.time = pad2(Number(h)) + ':' + mi; return pre; });
+  s = s.replace(/(^|\s)послезавтра(?=\s|$)/i, (m, pre) => { setYmd(addDays(tk, 2)); return pre; });
+  s = s.replace(/(^|\s)завтра(?=\s|$)/i, (m, pre) => { setYmd(addDays(tk, 1)); return pre; });
+  s = s.replace(/(^|\s)сегодня(?=\s|$)/i, (m, pre) => { setYmd(tk); return pre; });
+  s = s.replace(/(^|\s)(?:через\s+)?\+?(\d{1,2})\s*(?:день|дня|дней|дн|д)(?=\s|$)/i, (m, pre, n) => { setYmd(addDays(tk, Math.min(365, Number(n)))); return pre; });
+  s = s.replace(/(^|\s)(пн|вт|ср|чт|пт|сб|вс)(?=\s|$)/i, (m, pre, w) => { if (!out.date) { const map = { пн: 1, вт: 2, ср: 3, чт: 4, пт: 5, сб: 6, вс: 0 }; const d = new Date(); let delta = (map[w.toLowerCase()] - d.getDay() + 7) % 7; if (delta === 0) delta = 7; d.setDate(d.getDate() + delta); setYmd(ymdOf(d)); } return pre; });
+  s = s.replace(/(^|\s)(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?(?=\s|$)/g, (m, pre, dd, mm, yy) => { if (!out.date && Number(mm) >= 1 && Number(mm) <= 12 && Number(dd) >= 1 && Number(dd) <= 31) { let y = yy ? (yy.length === 2 ? 2000 + Number(yy) : Number(yy)) : new Date().getFullYear(); const d = new Date(y, Number(mm) - 1, Number(dd)); if (!yy && d < new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate())) d.setFullYear(y + 1); setYmd(ymdOf(d)); } return pre; });
+  out.title = s.replace(/\s+/g, ' ').trim();
+  if (!out.priority) out.priority = 'medium';
+  return out;
+}
+function quickCreate(boardKey, text, opts) {
+  const parsed = parseQuickText(text); if (!parsed.title) return { error: 'Введи название' };
+  const board = BOARD_DEFS[boardKey] || BOARD_DEFS.tasks; const tk = todayKey(); opts = opts || {};
+  const fields = { type: board.type, title: parsed.title, status: opts.status || firstStatus(board.type), priority: parsed.priority || 'medium', tags: parsed.tags, time: parsed.time, date: '', dueDate: '', note: '' };
+  if (boardKey === 'tasks') { const d = parsed.date || (opts.today ? tk : ''); if (d) { fields.dueDate = d; if (opts.today) fields.date = d; } }
+  else if (boardKey === 'plans') { fields.date = parsed.date || (opts.today ? tk : ''); }
+  else { fields.date = parsed.date || tk; }
+  const item = createItem(fields);
+  logActivity('Создано: ' + typeLabel(item.type) + ' «' + item.title + '»' + ((item.dueDate || item.date) ? ' · ' + formatCalDate(item.dueDate || item.date) : ''), 'create'); saveState();
+  return { item };
+}
+function focusEntries() {
+  const tk = todayKey(); const settings = state.settings || {}; const out = [];
+  getItems().forEach(it => {
+    if (isTerminalStatus(it.type, it.status)) return;
+    const today = isTodayItem(it); const overdue = isOverdueItem(it); const pinned = !!it.pinned;
+    if (!today && !overdue && !pinned) return;
+    if (overdue && !today && !pinned && settings.focusOverdue === false) return;
+    out.push({ kind: 'item', item: it, overdue, today, pinned });
+  });
+  if (settings.focusPublications !== false) allCalendar().forEach(c => { if (c.date === tk && c.stage !== 'published' && c.stage !== 'skipped') out.push({ kind: 'publication', cal: c, overdue: false, today: true }); });
+  if (settings.focusChecklist !== false) getChecklists().forEach(l => (l.items || []).forEach(it => { if (it.dueDate && it.dueDate <= tk && !isChecked(it)) { if (it.dueDate < tk && settings.focusOverdue === false) return; out.push({ kind: 'check', list: l, item: it, overdue: it.dueDate < tk, today: it.dueDate === tk }); } }));
+  const rank = e => { if (e.kind === 'item') return e.overdue ? 0 : (e.today ? 1 : 2); if (e.kind === 'check') return e.overdue ? 0.5 : 3; if (e.kind === 'publication') return 2.5; return 4; };
+  out.sort((a, b) => { const ra = rank(a), rb = rank(b); if (ra !== rb) return ra - rb; const ta = a.kind === 'item' ? (a.item.time || '99:99') : a.kind === 'publication' ? (a.cal.timeMsk || '99:99') : '99:99'; const tb = b.kind === 'item' ? (b.item.time || '99:99') : b.kind === 'publication' ? (b.cal.timeMsk || '99:99') : '99:99'; return ta.localeCompare(tb); });
+  return out;
+}
+
 /* ---------- navigation / chrome ---------- */
 function navBadge(id) {
-  if (id === 'publications') return String(data.calendar.length);
-  if (id === 'channels') return String(data.channels.length + data.prDirectory.length);
+  if (id === 'publications') return String(allCalendar().length);
+  if (id === 'channels') return String(getColl('channels').length + getColl('prDirectory').length);
   if (id === 'docs') return String(data.docs.length);
   return '';
 }
@@ -425,6 +715,7 @@ function renderView() {
   document.title = meta.title + ' · ZGames Workdesk';
   let html = '';
   if (currentView === 'overview') html = viewOverview();
+  else if (currentView === 'boards') html = viewBoards();
   else if (currentView === 'publications') html = viewPublications();
   else if (currentView === 'checklists') html = viewChecklists();
   else if (currentView === 'notes') html = viewNotes();
@@ -433,7 +724,7 @@ function renderView() {
   else if (currentView === 'docs') html = viewDocs();
   else html = viewSettings();
   $('#view').innerHTML = html;
-  updateNavActive();
+  renderNav();
   if (currentView === 'notes') wireNotesView();
 }
 function toggleTheme() {
@@ -452,76 +743,149 @@ function typeInfo(type) {
   if (/разработ/i.test(t)) return { label: 'Разработка', cls: 'dev' };
   return { label: 'Пост', cls: 'post' };
 }
-function nextReminders() { return data.reminders.slice().sort((a, b) => new Date(a.date) - new Date(b.date)); }
 function upcomingItems(n) {
-  const tk = todayKey();
-  const all = data.calendar.slice().sort((a, b) => (a.date + ' ' + a.timeMsk).localeCompare(b.date + ' ' + b.timeMsk));
-  const future = all.filter(x => x.date >= tk);
+  const all = allCalendar().slice().sort((a, b) => (a.date + ' ' + a.timeMsk).localeCompare(b.date + ' ' + b.timeMsk));
+  const tk = todayKey(); const future = all.filter(x => x.date >= tk);
   return (future.length ? future : all).slice(0, n);
 }
 function calCounts() {
   let published = 0, ready = 0, todo = 0;
-  data.calendar.forEach(item => {
-    const s = calState(item).stage;
-    if (s === 'published') published++; else if (s === 'ready') ready++; else if (s !== 'skipped') todo++;
-  });
-  return { published, ready, todo, total: data.calendar.length };
+  allCalendar().forEach(item => { const s = calState(item).stage; if (s === 'published') published++; else if (s === 'ready') ready++; else if (s !== 'skipped') todo++; });
+  return { published, ready, todo, total: allCalendar().length };
 }
 function kpiCard(k) {
   const iconMap = { rustore: 'store', instagram: 'instagram', pr: 'globe', release: 'rocket' };
   return `<button class="kpi ${esc(k.accent)}" type="button" data-nav="${esc(k.view)}"><div class="kpi-top"><span class="kpi-label">${esc(k.label)}</span><span class="kpi-ico">${ic(iconMap[k.id] || 'grid')}</span></div><div class="kpi-value"><span>${esc(k.value)}</span>${k.unit ? '<span class="kpi-unit">' + esc(k.unit) + '</span>' : ''}</div><div class="kpi-sub">${esc(k.sub)}</div><span class="kpi-arrow">${ic('arrowUpRight')}</span></button>`;
 }
-function focusCard(f, i) {
-  return `<button class="focus-card ${esc(f.accent)}" type="button" data-focus="${esc(f.view)}" data-focus-action="${esc(f.action)}"><span class="focus-num">0${i + 1}</span><span class="focus-body"><span class="focus-title">${esc(f.title)}<span class="focus-tag">${esc(f.tag)}</span></span><span class="focus-desc">${esc(f.desc)}</span></span><span class="focus-arrow">${ic('right')}</span></button>`;
+function eventWhenLabel(date, time) {
+  const tk = todayKey(); const base = date === tk ? 'сегодня' : date === addDays(tk, 1) ? 'завтра' : formatCalDate(date);
+  return base + (time ? ' · ' + time : '');
 }
 function overviewUpRow(item) {
   const d = formatCalDay(item.date); const st = STAGES[calState(item).stage] || STAGES.planned; const ti = typeInfo(item.type);
   const isToday = item.date === todayKey();
-  return `<button class="up-row" type="button" data-calendar-id="${esc(item.id)}"><span class="up-date"><b>${d.day}</b><span>${d.month}</span></span><span class="up-body"><div class="up-title">${esc(item.title)}</div><div class="up-meta"><span class="type-badge ${ti.cls}">${esc(ti.label)}</span><span>${esc(item.timeMsk)} МСК</span><span class="dot-sep"></span><span class="pill pill-${st.tone}">${esc(st.label)}</span>${isToday ? '<span class="up-today">сегодня</span>' : ''}</div></span><span class="up-arrow">${ic('right')}</span></button>`;
+  return `<button class="up-row" type="button" data-calendar-id="${attr(item.id)}"><span class="up-date"><b>${d.day}</b><span>${d.month}</span></span><span class="up-body"><div class="up-title">${esc(item.title)}</div><div class="up-meta"><span class="type-badge ${ti.cls}">${esc(ti.label)}</span><span>${esc(item.timeMsk)} МСК</span><span class="dot-sep"></span><span class="pill pill-${st.tone}">${esc(st.label)}</span>${isToday ? '<span class="up-today">сегодня</span>' : ''}</div></span><span class="up-arrow">${ic('right')}</span></button>`;
+}
+function todayItemHtml(e) {
+  const tk = todayKey();
+  if (e.kind === 'item') {
+    const it = e.item; const pr = priorityInfo(it.priority); const st = statusInfo(it.type, it.status); const target = itemTargetDate(it);
+    const badges = [];
+    if (e.overdue) badges.push('<span class="pill pill-red">' + ic('alert') + ' просрочено' + (overdueDays(it) ? ' · ' + overdueDays(it) + ' дн.' : '') + '</span>');
+    if (it.pinned && !e.today) badges.push('<span class="pill pill-orange">' + ic('pin') + ' закреплено</span>');
+    if (it.time) badges.push('<span class="pill">' + ic('clock') + ' ' + esc(it.time) + '</span>');
+    if (it.recurrence && it.recurrence !== 'none') badges.push('<span class="pill pill-violet">' + ic('repeat') + ' ' + esc(recurrenceLabel(it.recurrence)) + '</span>');
+    (it.tags || []).slice(0, 3).forEach(t => badges.push('<span class="ktag">#' + esc(t) + '</span>'));
+    const dateHint = !e.today && target ? 'закреплено на ' + formatCalDate(target) : e.overdue && target ? 'срок был ' + formatCalDate(target) : '';
+    return `<div class="today-item ${e.overdue ? 'is-overdue' : ''} ${it.pinned ? 'is-pinned' : ''}">
+      <button class="today-check" type="button" data-action="focus-done" data-item-id="${attr(it.id)}" title="Выполнить" aria-label="Выполнить">${ic('check')}</button>
+      <div class="today-main">
+        <div class="today-title">${esc(it.title)}</div>
+        <div class="today-meta"><span class="today-type t-${it.type}">${typeLabel(it.type)}</span><span class="pill pill-${esc(st.tone)}">${esc(st.label)}</span><span class="pill ${pr.pill}">${pr.label}</span>${badges.join('')}${dateHint ? '<span class="today-date">' + esc(dateHint) + '</span>' : ''}</div>
+        ${it.note ? '<div class="today-desc">' + esc(trunc(it.note, 170)) + '</div>' : ''}
+      </div>
+      <div class="today-actions">
+        <button class="today-act" type="button" data-action="postpone-item" data-item-id="${attr(it.id)}" data-days="1" title="Перенести на завтра и убрать из фокуса">+1д</button>
+        <button class="today-act" type="button" data-action="edit-item" data-item-id="${attr(it.id)}" title="Редактировать">${ic('edit')}</button>
+        <button class="today-act danger" type="button" data-action="delete-item" data-item-id="${attr(it.id)}" title="Удалить">${ic('trash')}</button>
+      </div>
+    </div>`;
+  }
+  if (e.kind === 'publication') {
+    const c = e.cal; const ti = typeInfo(c.type); const st = STAGES[c.stage] || STAGES.planned;
+    return `<div class="today-item today-derived">
+      <span class="today-derived-ico pub">${ic('send')}</span>
+      <div class="today-main">
+        <div class="today-title">${esc(c.title)}</div>
+        <div class="today-meta"><span class="today-type">Публикация на сегодня</span><span class="pill pill-${st.tone}">${esc(st.label)}</span><span class="type-badge ${ti.cls}">${ti.label}</span><span class="today-date">${esc(c.id)} · ${esc(c.timeMsk)} МСК · ${esc(c.platforms.slice(0, 3).join(' / '))}</span></div>
+      </div>
+      <div class="today-actions">
+        <button class="today-act" type="button" data-action="postpone-calendar" data-id="${attr(c.id)}" data-days="1" title="Перенести публикацию на завтра">+1д</button>
+        <button class="today-act" type="button" data-action="edit-calendar" data-id="${attr(c.id)}" title="Открыть и отредактировать">${ic('edit')}</button>
+        <button class="today-act" type="button" data-action="focus-done-calendar" data-id="${attr(c.id)}" title="Отметить опубликованной">${ic('check')}</button>
+      </div>
+    </div>`;
+  }
+  if (e.kind === 'check') {
+    const it = e.item; const l = e.list;
+    return `<div class="today-item today-derived ${e.overdue ? 'is-overdue' : ''}">
+      <span class="today-derived-ico check">${ic('checks')}</span>
+      <div class="today-main">
+        <div class="today-title">${esc(it.text)}</div>
+        <div class="today-meta"><span class="today-type">Шаг чек-листа</span><span class="today-date">${esc(l.title)} · срок ${formatCalDate(it.dueDate)}${e.overdue ? ' · просрочено' : ''}</span></div>
+      </div>
+      <div class="today-actions">
+        <button class="today-act" type="button" data-action="postpone-check" data-checklist-id="${attr(l.id)}" data-item-id="${attr(it.id)}" data-days="1" title="Перенести срок на завтра">+1д</button>
+        <button class="today-act" type="button" data-action="edit-check-item" data-checklist-id="${attr(l.id)}" data-item-id="${attr(it.id)}" title="Редактировать шаг">${ic('edit')}</button>
+        <button class="today-act" type="button" data-action="focus-done-check" data-checklist-id="${attr(l.id)}" data-item-id="${attr(it.id)}" title="Отметить выполненным">${ic('check')}</button>
+      </div>
+    </div>`;
+  }
+  return '';
 }
 function viewOverview() {
-  const now = new Date();
-  const rem = nextReminders()[0];
-  const remDate = new Date(rem.date);
+  const now = new Date(); const tk = todayKey(); const rem = nextEventInfo();
+  const entries = focusEntries();
+  const counts = { overdue: entries.filter(e => e.overdue).length, today: entries.filter(e => e.kind === 'item' && e.today).length, pub: entries.filter(e => e.kind === 'publication').length, check: entries.filter(e => e.kind === 'check').length };
+  const activeItems = getItems().filter(i => !isTerminalStatus(i.type, i.status));
+  const nextEventHtml = rem ? `<section class="side-panel reminder-card">
+      <div class="panel-head"><span class="panel-title">${ic('calendar')} Ближайшее событие</span><button class="sec-link" type="button" data-action="edit-item" data-item-id="${attr(rem.item.id)}">${ic('edit')} Изменить</button></div>
+      <div class="reminder-date-row"><span class="reminder-day">${pad2(parseYmd(rem.date).getDate())}</span><span class="reminder-month">${MONTHS_SHORT[parseYmd(rem.date).getMonth()]}</span><span class="reminder-time">${esc(rem.time || '—')}</span></div>
+      <div class="reminder-title">${esc(rem.item.title)}</div>
+      <div class="reminder-note">${esc(rem.item.note || 'Без заметки')}</div>
+      <div class="reminder-count">${ic('clock')} ${esc(eventWhenLabel(rem.date, rem.time))} · ${reminderCountdown(rem.date + 'T' + (rem.time || '09:00') + ':00')}</div>
+    </section>` : `<section class="side-panel panel"><div class="panel-head"><span class="panel-title">${ic('calendar')} Ближайшее событие</span></div><div class="reminder-note" style="margin-bottom:10px">Событий впереди нет. Добавь встречу, отчёт или напоминание — оно попадёт в фокус и календарь.</div><button class="btn btn-soft btn-sm" type="button" data-action="new-item" data-item-type="event">${ic('plus')} Добавить событие</button></section>`;
   const up = upcomingItems(6);
-  const kpis = data.kpis.map(kpiCard).join('');
-  const focus = data.focus.map(focusCard).join('');
   const upHtml = up.map(overviewUpRow).join('');
+  const kpis = data.kpis.map(kpiCard).join('');
   const notes = getNotes().slice().sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 3);
-  const rel = data.checklists.find(c => c.id === 'release');
-  const relProg = checklistProgress(rel);
-  const filmDone = filmTotalDone(); const filmPct = Math.round(filmDone / 16 * 100);
+  const rel = getChecklists().find(c => c.id === 'release') || data.checklists.find(c => c.id === 'release');
+  const relProg = rel ? checklistProgress(rel) : { done: 0, total: 0, pct: 0 };
+  const filmParts = getFilmParts(); const filmDone = filmTotalDone(); const filmMax = Math.max(1, filmParts.length * 4); const filmPct = Math.round(filmDone / filmMax * 100);
   const quickIds = ['rustore', 'site', 'landing', 'instagram', 'vk'];
-  const quick = quickIds.map(id => data.channels.find(c => c.id === id)).filter(Boolean).map(c => `<a class="quick-link" href="${attr(c.url)}" target="_blank" rel="noopener noreferrer"><span class="quick-ico" style="--qc:${esc(c.accent)}">${iconForChannel(c.id)}</span><span class="quick-body"><span class="quick-name">${esc(c.name)}</span><span class="quick-url">${esc(c.handle)}</span></span><span class="quick-arrow">${ic('arrowUpRight')}</span></a>`).join('');
-  const recentNotes = notes.map(n => `<button class="recent-note" type="button" data-open-note="${esc(n.id)}"><span class="recent-note-dot"></span><span class="recent-note-body"><span class="recent-note-title">${esc(n.title)}</span><span class="recent-note-snip">${esc((n.body || '').replace(/\n/g, ' '))}</span></span></button>`).join('');
+  const allChannels = getColl('channels');
+  const quick = quickIds.map(id => allChannels.find(c => c.id === id)).filter(Boolean).map(c => `<a class="quick-link" href="${attr(c.url)}" target="_blank" rel="noopener noreferrer"><span class="quick-ico" style="--qc:${esc(c.accent)}">${iconForChannel(c.icon || c.id)}</span><span class="quick-body"><span class="quick-name">${esc(c.name)}</span><span class="quick-url">${esc(c.handle)}</span></span><span class="quick-arrow">${ic('arrowUpRight')}</span></a>`).join('');
+  const recentNotes = notes.map(n => `<button class="recent-note" type="button" data-open-note="${attr(n.id)}"><span class="recent-note-dot"></span><span class="recent-note-body"><span class="recent-note-title">${esc(n.title)}</span><span class="recent-note-snip">${esc((n.body || '').replace(/\n/g, ' '))}</span></span></button>`).join('');
+  const focusHtml = entries.length ? entries.map(todayItemHtml).join('') : `<div class="today-empty"><span class="today-empty-ico">${ic('check')}</span><strong>На сегодня в фокусе пусто</strong><p>Добавь дело в поле выше — оно появится здесь и на доске «Задачи». Или закрепи карточку, чтобы она была в фокусе постоянно.</p></div>`;
   return `
   <section class="hero">
     <div class="hero-copy">
       <div class="eyebrow">${greeting()} · ${formatLongDate(now)}</div>
       <h2>Всё важное —<br><span>на одном столе.</span></h2>
-      <p>Публикации, дедлайны, чек-листы и материалы для продвижения Safe Zone Runner. Ничего не потеряется.</p>
+      <p>Живой фокус на сегодня, доски задач, планов и событий, публикации, чек-листы и материалы. Меняй сроки, переноси и выполняй — рабочий стол пересобирается сам.</p>
       <div class="hero-actions">
-        <button class="btn btn-primary" type="button" data-nav="publications">${ic('send')} Что публикуем</button>
-        <button class="btn btn-ghost" type="button" data-action="new-note">${ic('plus')} Новая заметка</button>
-        <button class="btn btn-ghost" type="button" data-nav="media">${ic('video')} Медиатека</button>
+        <button class="btn btn-primary" type="button" data-action="new-item" data-item-type="task" data-default-today="1">${ic('plus')} Новая задача</button>
+        <button class="btn btn-ghost" type="button" data-nav="boards">${ic('columns')} Открыть доски</button>
+        <button class="btn btn-ghost" type="button" data-nav="publications">${ic('send')} Публикации</button>
+        <button class="btn btn-ghost" type="button" data-action="new-note">${ic('note')} Заметка</button>
       </div>
     </div>
     <div class="hero-visual" style="background-image:url('assets/hero-sky.jpg')">
-      <div class="hero-next">
-        <span class="next-ico">${ic('calendar')}</span>
-        <span class="next-body"><span class="next-kicker">Ближайшее напоминание</span><span class="next-title">${esc(rem.title)}</span><span class="next-time">${formatCalDate(rem.date.slice(0,10))} · ${rem.date.slice(11,16)} · ${reminderCountdown(rem.date)}</span></span>
-      </div>
+      ${rem ? '<button class="hero-next" type="button" data-action="edit-item" data-item-id="' + attr(rem.item.id) + '"><span class="next-ico">' + ic('calendar') + '</span><span class="next-body"><span class="next-kicker">Ближайшее событие</span><span class="next-title">' + esc(rem.item.title) + '</span><span class="next-time">' + esc(eventWhenLabel(rem.date, rem.time)) + ' · ' + reminderCountdown(rem.date + 'T' + (rem.time || '09:00') + ':00') + '</span></span></button>' : '<div class="hero-next"><span class="next-ico">' + ic('calendar') + '</span><span class="next-body"><span class="next-kicker">Планировщик</span><span class="next-title">Добавь первое событие</span><span class="next-time">оно появится в фокусе и на доске событий</span></span></div>'}
     </div>
   </section>
   <div class="kpi-grid">${kpis}</div>
   <div class="overview-grid">
     <div class="col-main">
-      <section class="section section-tight">
+      <section class="section section-tight" id="focus-today">
         <div class="sec-head">
-          <div><div class="eyebrow">ПРИОРИТЕТЫ</div><h2>Фокус на сегодня</h2></div>
-          <span class="pill pill-orange">${data.focus.length} задачи</span>
+          <div><div class="eyebrow">ФОКУС · ${formatLongDate(now)}</div><h2>Фокус на сегодня</h2><p>Собирается автоматически из сроков, событий, закреплённых дел, публикаций и шагов чек-листов. Переноси, выполняй или удаляй — список обновится сам.</p></div>
+          <div class="sec-side"><span class="pill pill-teal">${ic('zap')} автосбор</span><span class="pill">${entries.length} в фокусе</span></div>
         </div>
-        <div class="focus-list">${focus}</div>
+        <form class="today-add" data-form="focus-add">
+          <span class="today-add-ico">${ic('plus')}</span>
+          <input id="focus-add-input" type="text" placeholder="Добавить дело на сегодня… Например: Позвонить завтра в 10:00 !важно #работа" autocomplete="off">
+          <button class="btn btn-primary btn-sm" type="submit">${ic('plus')} В фокус</button>
+        </form>
+        <div class="today-help"><span>${ic('zap')} Срок или плановая дата = сегодня · просроченные · закреплённые · публикации на сегодня · шаги чек-листов со сроком</span><span class="today-help-legend"><b>+1д</b> перенести · <b>✓</b> выполнить · ${ic('edit')} изменить</span></div>
+        <div class="today-bar">
+          <span class="today-stat"><b>${counts.overdue}</b> просрочено</span>
+          <span class="today-stat"><b>${counts.today}</b> на сегодня</span>
+          <span class="today-stat"><b>${counts.pub}</b> публикаций</span>
+          <span class="today-stat"><b>${counts.check}</b> шагов чек-листа</span>
+          <span class="today-stat today-stat-end">${activeItems.length} активных дел на досках</span>
+        </div>
+        <div class="today-list">${focusHtml}</div>
       </section>
       <section class="section section-tight">
         <div class="sec-head">
@@ -532,12 +896,7 @@ function viewOverview() {
       </section>
     </div>
     <div class="col-side">
-      <section class="side-panel reminder-card">
-        <div class="panel-head"><span class="panel-title">${ic('calendar')} Напоминание</span><span class="pill pill-orange">${reminderCountdown(rem.date)}</span></div>
-        <div class="reminder-date-row"><span class="reminder-day">${pad2(remDate.getDate())}</span><span class="reminder-month">${['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'][remDate.getMonth()]}</span><span class="reminder-time">${pad2(remDate.getHours())}:${pad2(remDate.getMinutes())}</span></div>
-        <div class="reminder-title">${esc(rem.title)}</div>
-        <div class="reminder-note">${esc(rem.note)}</div>
-      </section>
+      ${nextEventHtml}
       <section class="side-panel panel">
         <div class="panel-head"><span class="panel-title">${ic('link')} Быстрые ссылки</span><button class="sec-link" type="button" data-nav="channels">Все ${ic('right')}</button></div>
         <div class="quick-links">${quick}</div>
@@ -554,12 +913,113 @@ function viewOverview() {
       </section>
       <section class="side-panel panel release-mini">
         <div class="panel-head"><span class="panel-title">${ic('film')} Фильм «История одного забега»</span><button class="sec-link" type="button" data-nav="publications">Открыть ${ic('right')}</button></div>
-        <div class="rel-top"><span class="rel-label">Отмечено площадок</span><span class="rel-count">${filmDone} / 16</span></div>
+        <div class="rel-top"><span class="rel-label">Отмечено площадок</span><span class="rel-count">${filmDone} / ${filmMax}</span></div>
         <div class="progress"><div class="progress-bar green" style="width:${filmPct}%"></div></div>
-        <p>4 части · вертикаль и горизонталь · готовы к публикации.</p>
+        <p>${filmParts.length} части · вертикаль и горизонталь · готовы к публикации.</p>
       </section>
     </div>
   </div>`;
+}
+
+/* ---------- boards (Kanban: tasks / plans / events) ---------- */
+function boardCard(item, boardKey, showStatus) {
+  const st = statusInfo(item.type, item.status); const pr = priorityInfo(item.priority); const overdue = isOverdueItem(item); const tk = todayKey();
+  const dates = [];
+  if (item.date) dates.push('<span class="kdate' + (item.date === tk ? ' is-today' : '') + '">' + ic('calendar') + ' ' + (item.type === 'event' ? 'дата ' : 'план ') + formatCalDate(item.date) + '</span>');
+  if (item.dueDate && item.dueDate !== item.date) dates.push('<span class="kdate' + (item.dueDate === tk ? ' is-today' : '') + '">' + ic('clock') + ' срок ' + formatCalDate(item.dueDate) + '</span>');
+  else if (item.dueDate && !item.date) dates.push('<span class="kdate' + (item.dueDate === tk ? ' is-today' : '') + '">' + ic('clock') + ' срок ' + formatCalDate(item.dueDate) + '</span>');
+  if (item.time) dates.push('<span class="kdate">' + ic('clock') + ' ' + esc(item.time) + '</span>');
+  if (item.recurrence && item.recurrence !== 'none') dates.push('<span class="kdate krec">' + ic('repeat') + ' ' + esc(recurrenceLabel(item.recurrence)) + '</span>');
+  const tags = (item.tags || []).slice(0, 3).map(t => '<span class="ktag">#' + esc(t) + '</span>').join('');
+  return `<article class="kcard ${overdue ? 'k-overdue' : ''}" draggable="true" data-item-id="${attr(item.id)}" data-board="${boardKey}" tabindex="0" aria-label="${attr(typeLabel(item.type) + ': ' + item.title)}">
+    <div class="kcard-top">
+      <span class="kcard-type t-${item.type}">${typeLabel(item.type)}</span>
+      ${showStatus ? '<span class="pill pill-' + st.tone + '">' + esc(st.label) + '</span>' : ''}
+      ${overdue ? '<span class="pill pill-red">просрочено</span>' : ''}
+      <span class="pill ${pr.pill}">${pr.label}</span>
+      ${item.pinned ? '<span class="kpin" title="Закреплено в фокусе">' + ic('pin') + '</span>' : ''}
+    </div>
+    <div class="kcard-title">${esc(item.title)}</div>
+    ${dates.length ? '<div class="kcard-meta">' + dates.join('') + '</div>' : ''}
+    ${item.note ? '<div class="kcard-note">' + esc(trunc(item.note, 120)) + '</div>' : ''}
+    <div class="kcard-foot">
+      <button class="kcard-check" type="button" data-action="toggle-item-done" data-item-id="${attr(item.id)}" title="${isTerminalStatus(item.type, item.status) ? 'Вернуть в работу' : 'Отметить выполненным'}" aria-label="Сменить выполнение">${ic('check')}</button>
+      <div class="kcard-tags">${tags}</div>
+      <div class="kcard-actions"><button type="button" data-action="edit-item" data-item-id="${attr(item.id)}" title="Редактировать" aria-label="Редактировать">${ic('edit')}</button><button type="button" data-action="delete-item" data-item-id="${attr(item.id)}" title="Удалить" aria-label="Удалить">${ic('trash')}</button></div>
+    </div>
+  </article>`;
+}
+function kanbanColumnHtml(opts) {
+  const cards = opts.items.map(it => boardCard(it, opts.boardKey, opts.showStatus)).join('');
+  const attrs = [];
+  if (opts.dropKind) { attrs.push('data-drop-kind="' + opts.dropKind + '"'); attrs.push('data-drop-value="' + attr(opts.dropValue == null ? '' : opts.dropValue) + '"'); if (opts.dropField) attrs.push('data-drop-field="' + attr(opts.dropField) + '"'); attrs.push('data-board="' + opts.boardKey + '"'); }
+  const addBtn = opts.addStatus !== undefined ? '<button class="kcol-add" type="button" data-action="new-item" data-item-type="' + opts.type + '" data-item-status="' + attr(opts.addStatus) + '" title="Добавить">' + ic('plus') + '</button>' : '';
+  return `<section class="kcol tone-${opts.tone || 'muted'} ${opts.dropKind ? 'kcol-drop' : 'kcol-static'}" ${attrs.join(' ')}>
+    <header class="kcol-head"><div class="kcol-head-text"><span class="kcol-dot"></span><span class="kcol-title">${esc(opts.label)}</span><span class="kcol-count">${opts.items.length}</span></div>${addBtn}</header>
+    ${opts.sub ? '<div class="kcol-sub">' + esc(opts.sub) + '</div>' : ''}
+    <div class="kcol-cards">${cards || '<div class="kcol-empty">' + esc(opts.emptyText || (opts.dropKind ? 'Перетащи карточку сюда' : 'Пусто')) + '</div>'}</div>
+  </section>`;
+}
+function viewBoards() {
+  const items = getItems(); const boardKey = BOARD_DEFS[ui.boards.current] ? ui.boards.current : 'tasks'; const board = BOARD_DEFS[boardKey];
+  const view = ui.boards.view[boardKey] || 'status'; const tk = todayKey();
+  const q = (ui.boards.search || '').trim().toLowerCase();
+  const priorityFilter = ui.boards.priority || 'all';
+  const boardAll = items.filter(i => i.type === board.type);
+  const boardItems = boardAll.filter(i => {
+    if (priorityFilter !== 'all' && i.priority !== priorityFilter) return false;
+    if (q && ![i.title, i.note, (i.tags || []).join(' '), i.status].join(' ').toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const activeCount = boardAll.filter(i => !isTerminalStatus(i.type, i.status)).length;
+  const overdueCount = boardAll.filter(isOverdueItem).length;
+  const tabs = BOARD_ORDER.map(k => { const b = BOARD_DEFS[k]; const its = items.filter(i => i.type === b.type); const act = its.filter(i => !isTerminalStatus(i.type, i.status)).length; return '<button class="board-tab' + (k === boardKey ? ' active' : '') + '" type="button" data-board-switch="' + k + '">' + ic(b.icon) + '<span>' + esc(b.title) + '</span><span class="btab-num">' + act + '</span></button>'; }).join('');
+  const priorityOpts = '<option value="all">Все приоритеты</option>' + Object.keys(PRIORITIES).map(p => '<option value="' + p + '"' + (priorityFilter === p ? ' selected' : '') + '>' + PRIORITIES[p].label + '</option>').join('');
+  const field = ui.boards.dateField[boardKey] || board.defaultDateField;
+  const fieldDef = board.dateFields.find(f => f.id === field) || board.dateFields[0];
+  let boardHtml = '';
+  if (view === 'status') {
+    boardHtml = statusList(board.type).map(st => kanbanColumnHtml({ boardKey, type: board.type, label: st.label, tone: st.tone, items: boardItems.filter(i => i.status === st.id), dropKind: 'status', dropValue: st.id, addStatus: st.id, showStatus: false, emptyText: 'Перетащи карточку в «' + st.label + '» или нажми +' })).join('');
+  } else {
+    const past = boardItems.filter(i => i[field] && i[field] < tk);
+    const rest = boardItems.filter(i => !(i[field] && i[field] < tk));
+    const cols = [];
+    cols.push(kanbanColumnHtml({ boardKey, type: board.type, label: 'Прошлое', tone: 'muted', items: past, showStatus: true, sub: 'дата раньше сегодняшней', emptyText: 'Нет прошедших' }));
+    for (let i = 0; i <= 6; i++) {
+      const d = addDays(tk, i); const label = i === 0 ? 'Сегодня' : i === 1 ? 'Завтра' : formatCalDate(d);
+      const sub = i === 0 ? formatCalDate(d) + ' · ' + fieldDef.label.toLowerCase() : WEEKDAYS[parseYmd(d).getDay()] + (i === 1 ? ' · ' + formatCalDate(d) : '');
+      cols.push(kanbanColumnHtml({ boardKey, type: board.type, label, tone: i === 0 ? 'teal' : i === 1 ? 'blue' : 'muted', items: rest.filter(it => it[field] === d), dropKind: 'date', dropValue: d, dropField: field, showStatus: true, sub }));
+    }
+    const later = rest.filter(it => it[field] && it[field] > addDays(tk, 6));
+    const none = rest.filter(it => !it[field]);
+    cols.push(kanbanColumnHtml({ boardKey, type: board.type, label: 'Позже', tone: 'violet', items: later, dropKind: 'date', dropValue: addDays(tk, 7), dropField: field, showStatus: true, sub: '≥ +7 дней · перенос на +7', emptyText: 'Перетащи сюда для +7 дней' }));
+    cols.push(kanbanColumnHtml({ boardKey, type: board.type, label: 'Без даты', tone: 'muted', items: none, dropKind: 'date', dropValue: '', dropField: field, showStatus: true, sub: 'перетащи, чтобы очистить дату', emptyText: 'Без даты' }));
+    boardHtml = cols.join('');
+  }
+  const dateFieldToggle = view === 'date' ? `<div class="datefield-toggle"><span>${ic('move')} Перетаскивание меняет:</span><div class="seg-control">${board.dateFields.map(f => '<button class="seg-btn' + (field === f.id ? ' active' : '') + '" type="button" data-board-datefield="' + f.id + '">' + esc(f.label) + '</button>').join('')}</div></div>` : '';
+  return `
+  <div class="page-lead">Канбан для <b>задач</b>, <b>планов</b> и <b>событий</b> — три отдельные доски. Перетаскивай карточки между статусами или датами; на телефоне меняй статус и даты в карточке. <span class="today-help-legend">Клик по карточке — редактирование; ✓ — выполнить; корзина — удалить.</span></div>
+  <div class="board-tabs" role="tablist" aria-label="Доски">${tabs}</div>
+  <div class="board-toolbar">
+    <button class="btn btn-primary" type="button" data-action="new-item" data-item-type="${board.type}" data-board-key="${boardKey}">${ic('plus')} ${board.singular}</button>
+    <form class="quick-add-form" data-form="quick-add" data-board="${boardKey}">
+      <span class="quick-add-ico">${ic('zap')}</span>
+      <input id="quick-add-input" type="text" placeholder="Быстро: «Позвонить завтра в 10:00 !важно #работа», «25.12», «через 3 дня»…" autocomplete="off">
+      <button class="btn btn-soft btn-sm" type="submit">Добавить</button>
+    </form>
+    <div class="board-tools-row">
+      <label class="search-field board-search">${ic('search')}<input id="board-search" type="search" placeholder="Поиск по карточкам…" value="${attr(ui.boards.search)}"></label>
+      <select class="filter-select" id="board-priority" aria-label="Приоритет">${priorityOpts}</select>
+      <div class="view-toggle" role="group" aria-label="Вид доски">
+        <button class="seg-btn ${view === 'status' ? 'active' : ''}" type="button" data-board-view="status">${ic('columns')} По статусам</button>
+        <button class="seg-btn ${view === 'date' ? 'active' : ''}" type="button" data-board-view="date">${ic('calendar')} По датам</button>
+      </div>
+    </div>
+  </div>
+  <div class="board-summary"><span><b>${boardItems.length}</b> из ${boardAll.length} карточек</span><span class="dot-sep"></span><span><b>${activeCount}</b> активных</span><span class="dot-sep"></span><span><b>${overdueCount}</b> просрочено</span><span class="dot-sep"></span><span class="board-summary-auto">${ic('zap')} повтор: ${state.settings.autoRepeat !== false ? 'вкл' : 'выкл'} · даты и фокус синхронизируются автоматически</span></div>
+  ${dateFieldToggle}
+  <div class="kanban-scroll"><div class="kanban-board" data-board="${boardKey}">${boardHtml}</div></div>
+  <div class="cal-note board-hint"><b>Автоматизация:</b> перетаскивание в финальный статус («Готово» / «Выполнено» / «Проведено») для повторяющейся карточки сразу переносит её на следующую дату и возвращает в работу; просроченные подсвечиваются; перенос даты в виде «По датам» меняет выбранное поле (<b>${esc(fieldDef.label)}</b>), а второй датой можно управлять в карточке. На телефоне перетаскивание заменяют поля «Статус» и даты в редакторе.</div>`;
 }
 
 /* ---------- publications ---------- */
@@ -569,7 +1029,7 @@ function filmCard(part) {
   const plats = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (fs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="' + part.id + '" data-platform="' + p.id + '" title="Отметить публикацию: ' + p.label + '"><span class="check">' + (fs[p.id] ? ic('check') : '') + '</span>' + esc(p.label) + '</button>').join('');
   const pathRow = (label, value) => '<div class="path-row"><span class="path-label">' + label + '</span><span class="path-value" title="' + attr(value) + '">' + esc(value) + '</span><button class="copy-btn" type="button" data-copy="' + attr(value) + '" data-copy-msg="Путь скопирован — вставь в Проводник" title="Скопировать путь">' + ic('copy') + '</button></div>';
   return `<article class="film-card">
-    <div class="film-poster">${poster}<span class="film-num">ЧАСТЬ ${part.n} / 4</span></div>
+    <div class="film-poster">${poster}<span class="film-num">ЧАСТЬ ${part.n} / ${getFilmParts().length}</span></div>
     <div class="film-info">
       <div class="film-kicker"><span class="pill pill-green">${ic('check')} Готово</span><span class="pill">${esc(part.duration)}</span></div>
       <h3 class="film-title">${esc(part.title)}</h3>
@@ -584,7 +1044,7 @@ function filmCard(part) {
 }
 function filteredCalendar() {
   const q = (ui.cal.search || '').trim().toLowerCase();
-  return data.calendar.filter(item => {
+  return allCalendar().filter(item => {
     if (ui.cal.week !== 'all' && item.week !== ui.cal.week) return false;
     if (ui.cal.type !== 'all' && item.type !== ui.cal.type) return false;
     if (ui.cal.status !== 'all' && calState(item).stage !== ui.cal.status) return false;
@@ -612,28 +1072,28 @@ function calendarRow(item) {
   </div>`;
 }
 function viewPublications() {
-  const weeks = ['all'].concat(Array.from(new Set(data.calendar.map(x => x.week))).sort());
-  const types = Array.from(new Set(data.calendar.map(x => x.type)));
-  const weekCounts = (w) => w === 'all' ? data.calendar.length : data.calendar.filter(x => x.week === w).length;
+  const weeks = ['all'].concat(Array.from(new Set(allCalendar().map(x => x.week))).sort());
+  const types = Array.from(new Set(allCalendar().map(x => x.type)));
+  const weekCounts = (w) => w === 'all' ? allCalendar().length : allCalendar().filter(x => x.week === w).length;
   const weekTabs = weeks.map(w => '<button class="week-tab' + (ui.cal.week === w ? ' active' : '') + '" type="button" data-week="' + esc(w) + '">' + (w === 'all' ? 'Все' : esc(w)) + '<small>' + weekCounts(w) + '</small></button>').join('');
   const typeOpts = '<option value="all">Все типы</option>' + types.map(t => '<option value="' + attr(t) + '"' + (ui.cal.type === t ? ' selected' : '') + '>' + esc(typeInfo(t).label) + '</option>').join('');
   const stageOpts = '<option value="all">Все статусы</option>' + STAGE_ORDER.map(k => '<option value="' + k + '"' + (ui.cal.status === k ? ' selected' : '') + '>' + STAGES[k].label + '</option>').join('');
   const filtered = filteredCalendar();
   const counts = calCounts();
   const rows = filtered.length ? filtered.map(calendarRow).join('') : '<div class="empty-state"><strong>Ничего не нашлось</strong>Попробуй изменить фильтр или поисковый запрос.</div>';
-  const filmDone = filmTotalDone(); const filmPct = Math.round(filmDone / 16 * 100);
+  const filmParts = getFilmParts(); const filmDone = filmTotalDone(); const filmMax = Math.max(1, filmParts.length * 4); const filmPct = Math.round(filmDone / filmMax * 100);
   return `
   <section class="section">
     <div class="sec-head">
-      <div><div class="eyebrow">ГЛАВНЫЙ КОНТЕНТ</div><h2>Фильм «История одного забега»</h2><p>4 части · вертикальные и горизонтальные нарезки · подписи и UTM из релиз-кита. Отмечай площадки по мере публикации.</p></div>
-      <div class="sec-side"><span class="pill">${filmDone}/16 площадок</span><div class="progress" style="width:110px"><div class="progress-bar green" style="width:${filmPct}%"></div></div></div>
+      <div><div class="eyebrow">ГЛАВНЫЙ КОНТЕНТ</div><h2>Фильм «История одного забега»</h2><p>${filmParts.length} части · вертикальные и горизонтальные нарезки · подписи и UTM из релиз-кита. Отмечай площадки по мере публикации.</p></div>
+      <div class="sec-side"><span class="pill">${filmDone}/${filmMax} площадок</span><div class="progress" style="width:110px"><div class="progress-bar green" style="width:${filmPct}%"></div></div><button class="btn btn-primary btn-sm" type="button" data-action="new-collection" data-kind="filmParts">${ic('plus')} Часть</button></div>
     </div>
-    <div class="film-grid">${data.filmParts.map(filmCard).join('')}</div>
+    <div class="film-grid">${getFilmParts().map(filmCard).join('')}</div>
   </section>
   <section class="section" id="calendar">
     <div class="sec-head">
-      <div><div class="eyebrow">30 ДНЕЙ · 22.12.2026 — 20.01.2027</div><h2>Контент-план</h2><p>44 публикации: Reels, посты, сторис и заметки о разработке. Клик по карточке открывает полный сценарий, подпись и заметки.</p></div>
-      <div class="sec-side"><span class="pill pill-green">${counts.published} опубликовано</span><span class="pill">${counts.ready} готово</span></div>
+      <div><div class="eyebrow">30 ДНЕЙ · 22.12.2026 — 20.01.2027</div><h2>Контент-план</h2><p>44 публикации: Reels, посты, сторис и заметки о разработке. Клик по карточке открывает редактор: можно менять дату, время, статус, площадки, подпись и сценарий, добавлять и удалять публикации.</p></div>
+      <div class="sec-side"><span class="pill pill-green">${counts.published} опубликовано</span><span class="pill">${counts.ready} готово</span><button class="btn btn-primary btn-sm" type="button" data-action="new-calendar">${ic('plus')} Публикация</button></div>
     </div>
     <div class="cal-toolbar">
       <div class="week-tabs" role="tablist" aria-label="Недели">${weekTabs}</div>
@@ -641,9 +1101,9 @@ function viewPublications() {
       <select class="filter-select" id="cal-stage" aria-label="Статус">${stageOpts}</select>
       <label class="search-field">${ic('search')}<input id="cal-search" type="search" placeholder="Найти пост или сценарий…" value="${attr(ui.cal.search)}"></label>
     </div>
-    <div class="cal-summary"><span>Показано <b>${filtered.length}</b> из <b>${data.calendar.length}</b></span><span class="dot-sep"></span><span>В плане: <b>${counts.todo}</b></span><span class="dot-sep"></span><span>Готово: <b>${counts.ready}</b></span><span class="dot-sep"></span><span>Опубликовано: <b>${counts.published}</b></span></div>
+    <div class="cal-summary"><span>Показано <b>${filtered.length}</b> из <b>${allCalendar().length}</b></span><span class="dot-sep"></span><span>В плане: <b>${counts.todo}</b></span><span class="dot-sep"></span><span>Готово: <b>${counts.ready}</b></span><span class="dot-sep"></span><span>Опубликовано: <b>${counts.published}</b></span></div>
     <div class="cal-list">${rows}</div>
-    <div class="cal-note"><b>Как это работает:</b> статус можно менять прямо в строке — он сохранится в этом браузере. В карточке публикации — сценарий, подпись, площадки, UTM и ссылка на опубликованный пост. Без отдельного «да» владельца ничего не публикуем.</div>
+    <div class="cal-note"><b>Как это работает:</b> статус меняется прямо в строке; клик по карточке открывает полный редактор (дата, время, тип, площадки, статус, подпись, сценарий, ссылка). Неделя пересчитывается от даты автоматически; публикации на сегодня сами появляются в «Фокусе». Без отдельного «да» владельца ничего не публикуем.</div>
   </section>`;
 }
 
@@ -651,43 +1111,51 @@ function viewPublications() {
 /* ---------- checklists ---------- */
 function viewChecklists() {
   const lists = getChecklists();
+  if (!lists.length) return `<div class="empty-state"><strong>Все чек-листы удалены</strong>Можно создать новый список или сбросить локальные изменения в «Настройках», чтобы вернуть исходные.<div style="margin-top:12px"><button class="btn btn-primary" type="button" data-action="new-checklist">${ic('plus')} Новый чек-лист</button></div></div>`;
   if (!lists.some(l => l.id === ui.checklistId)) ui.checklistId = lists[0].id;
   const active = lists.find(l => l.id === ui.checklistId) || lists[0];
-  const prog = checklistProgress(active);
+  const prog = checklistProgress(active); const tk = todayKey();
   const nav = lists.map(l => {
     const p = checklistProgress(l);
     return `<button class="check-nav-item ${l.id === active.id ? 'active' : ''}" type="button" data-checklist-id="${esc(l.id)}"><span class="check-nav-ico">${ic(l.icon || 'check')}</span><span class="check-nav-body"><span class="check-nav-title">${esc(l.title)}</span><span class="check-nav-sub">${p.done} из ${p.total} выполнено</span><span class="check-nav-progress"><i style="width:${p.pct}%"></i></span></span></button>`;
   }).join('');
-  const groups = [];
-  const map = new Map();
-  active.items.forEach(item => {
-    const g = item.group || '';
-    if (!map.has(g)) { map.set(g, []); groups.push(g); }
-    map.get(g).push(item);
-  });
+  const groups = []; const map = new Map();
+  active.items.forEach(item => { const g = item.group || ''; if (!map.has(g)) { map.set(g, []); groups.push(g); } map.get(g).push(item); });
   const groupsHtml = groups.map(g => {
     const its = map.get(g).map(item => {
-      const done = isChecked(item);
-      const removable = /^(extra:|custom:)/.test(item.id);
-      return `<label class="check-item ${done ? 'done' : ''}"><input type="checkbox" data-check-id="${attr(item.id)}" ${done ? 'checked' : ''}><span class="check-box">${ic('check')}</span><span class="check-text">${esc(item.text)}${item.hint ? '<span class="check-hint">' + esc(item.hint) + '</span>' : ''}</span>${removable ? '<button class="check-remove" type="button" data-action="remove-check" data-checklist-id="' + attr(active.id) + '" data-item-id="' + attr(item.id) + '" title="Убрать пункт" aria-label="Убрать пункт">' + ic('x') + '</button>' : ''}</label>`;
+      const done = isChecked(item); const due = item.dueDate || ''; const overdue = !!due && due < tk && !done;
+      const duePill = due ? '<span class="pill ' + (overdue ? 'pill-red' : due === tk ? 'pill-orange' : 'pill-blue') + ' check-due">' + ic('calendar') + ' ' + formatCalDate(due) + (overdue ? ' · просрочено' : due === tk ? ' · сегодня' : '') + '</span>' : '';
+      return `<div class="check-item ${done ? 'done' : ''} ${overdue ? 'check-overdue' : ''}" data-check-row="${attr(item.id)}">
+        <label class="check-main"><input type="checkbox" data-check-id="${attr(item.id)}" ${done ? 'checked' : ''}><span class="check-box">${ic('check')}</span><span class="check-text">${esc(item.text)}${item.hint ? '<span class="check-hint">' + esc(item.hint) + '</span>' : ''}${duePill ? '<span class="check-due-wrap">' + duePill + '</span>' : ''}</span></label>
+        <div class="check-item-actions">
+          <button class="check-edit" type="button" data-action="edit-check-item" data-checklist-id="${attr(active.id)}" data-item-id="${attr(item.id)}" title="Редактировать пункт" aria-label="Редактировать пункт">${ic('edit')}</button>
+          <button class="check-remove" type="button" data-action="remove-check" data-checklist-id="${attr(active.id)}" data-item-id="${attr(item.id)}" title="Удалить пункт" aria-label="Удалить пункт">${ic('trash')}</button>
+        </div>
+      </div>`;
     }).join('');
     return `<div class="check-group">${g ? '<div class="check-group-title">' + esc(g) + '</div>' : ''}<div class="check-items">${its}</div></div>`;
   }).join('');
   const allLists = lists.reduce((a, l) => { const p = checklistProgress(l); return { done: a.done + p.done, total: a.total + p.total }; }, { done: 0, total: 0 });
+  const dueCount = lists.reduce((a, l) => a + l.items.filter(i => i.dueDate && !isChecked(i)).length, 0);
   return `
-  <div class="page-lead">${allLists.done} из ${allLists.total} пунктов отмечено. Чек-листы сохраняются в этом браузере; можно добавлять свои пункты и списки.</div>
+  <div class="page-lead">${allLists.done} из ${allLists.total} пунктов отмечено. Любой пункт и любой список можно переименовать, удалить, добавить или задать срок — изменения сохраняются в этом браузере. Пункты со сроком автоматически попадают в «Фокус на сегодня».</div>
   <div class="check-layout">
     <aside class="check-nav" aria-label="Списки чек-листов">${nav}<button class="check-new" type="button" data-action="new-checklist">${ic('plus')} Новый чек-лист</button></aside>
     <section class="check-section">
       <div class="check-head">
         <span class="check-ico">${ic(active.icon || 'check')}</span>
         <div style="flex:1;min-width:0"><div class="check-title">${esc(active.title)}</div><div class="check-desc">${esc(active.description || '')}</div></div>
-        <button class="btn btn-ghost btn-sm" type="button" data-action="reset-checklist" data-checklist-id="${attr(active.id)}" title="Сбросить отметки в этом списке">${ic('refresh')} Сбросить</button>
+        <div class="check-head-actions">
+          <button class="icon-btn check-head-btn" type="button" data-action="edit-checklist" data-checklist-id="${attr(active.id)}" title="Переименовать / изменить описание" aria-label="Редактировать список">${ic('edit')}</button>
+          <button class="icon-btn check-head-btn" type="button" data-action="reset-checklist" data-checklist-id="${attr(active.id)}" title="Сбросить отметки" aria-label="Сбросить отметки">${ic('refresh')}</button>
+          <button class="icon-btn check-head-btn danger" type="button" data-action="delete-checklist" data-checklist-id="${attr(active.id)}" title="Удалить список" aria-label="Удалить список">${ic('trash')}</button>
+        </div>
       </div>
-      <div class="check-progress-row"><span class="check-count"><b>${prog.done}</b> / ${prog.total}</span><div class="progress"><div class="progress-bar ${prog.pct === 100 ? 'green' : ''}" style="width:${prog.pct}%"></div></div><span class="check-count">${prog.pct}%</span></div>
+      <div class="check-progress-row"><span class="check-count"><b>${prog.done}</b> / ${prog.total}</span><div class="progress"><div class="progress-bar ${prog.pct === 100 ? 'green' : ''}" style="width:${prog.pct}%"></div></div><span class="check-count">${prog.pct}%</span>${dueCount ? '<span class="pill pill-orange">' + ic('calendar') + ' со сроком: ' + dueCount + '</span>' : ''}</div>
       ${active.items.length ? '<div class="check-groups">' + groupsHtml + '</div>' : '<div class="check-empty">В этом списке пока нет пунктов — добавь первый ниже.</div>'}
       <form class="check-add" data-form="add-check" data-checklist-id="${attr(active.id)}">
         <input id="check-add-input" type="text" placeholder="Добавить пункт в «${attr(active.title)}»…" autocomplete="off">
+        <input id="check-add-due" type="date" title="Срок пункта (необязательно)" aria-label="Срок пункта">
         <button class="btn btn-soft" type="submit">${ic('plus')} Добавить</button>
       </form>
     </section>
@@ -803,7 +1271,7 @@ function mediaGroupHtml(g, q) {
 function viewMedia() {
   const q = (ui.media.search || '').trim().toLowerCase();
   const filmMatch = p => !q || [p.title, p.verticalPath, p.horizontalPath, p.shortCaption].join(' ').toLowerCase().includes(q);
-  const films = data.filmParts.filter(filmMatch);
+  const films = getFilmParts().filter(filmMatch);
   const filmHtml = films.map(p => `<article class="media-film-card">
     ${p.poster ? '<img class="media-film-poster" src="' + p.poster + '" alt="Часть ' + p.n + '">' : '<div class="media-film-poster"></div>'}
     <div class="media-film-info">
@@ -833,7 +1301,7 @@ function viewMedia() {
 function channelCard(c) {
   const extra = c.extraUrl ? '<button class="btn btn-ghost btn-xs" type="button" data-copy="' + attr(c.extraUrl) + '" data-copy-msg="Ссылка для шапки скопирована">' + ic('copy') + ' ' + esc(c.extraLabel || 'Доп. ссылка') + '</button>' : '';
   return `<article class="channel-card" style="--cc:${esc(c.accent)}">
-    <div class="channel-top"><span class="channel-ico">${iconForChannel(c.id)}</span><div><div class="channel-name">${esc(c.name)}</div><div class="channel-handle">${esc(c.handle)}</div></div></div>
+    <div class="channel-top"><span class="channel-ico">${iconForChannel(c.icon || c.id)}</span><div><div class="channel-name">${esc(c.name)}</div><div class="channel-handle">${esc(c.handle)}</div></div></div>
     <div class="channel-metric">${esc(c.metric)}</div>
     <div class="channel-sub">${esc(c.sub)}</div>
     <div class="channel-note">${esc(c.note)}</div>
@@ -841,13 +1309,14 @@ function channelCard(c) {
       <a class="btn btn-ghost btn-xs" href="${attr(c.url)}" target="_blank" rel="noopener noreferrer">${ic('external')} Открыть</a>
       <button class="copy-btn" type="button" data-copy="${attr(c.url)}" data-copy-msg="Ссылка на канал скопирована" title="Скопировать ссылку" aria-label="Скопировать ссылку">${ic('copy')}</button>
       ${extra}
+      <button class="copy-btn" type="button" data-action="edit-collection" data-kind="channels" data-id="${attr(c.id)}" title="Редактировать канал" aria-label="Редактировать канал">${ic('edit')}</button>
     </div>
   </article>`;
 }
 function viewChannels() {
-  const channelsHtml = data.channels.map(channelCard).join('');
-  const pubHtml = data.published.map(p => `<div class="published-row"><span class="pub-status ${p.status === 'warn' ? 'warn' : ''}" title="${p.status === 'warn' ? 'Есть замечание' : 'Опубликовано'}"></span><span class="pub-platform ${esc(p.platform.toLowerCase())}">${esc(p.platform)}</span><div class="pub-main"><div class="pub-title">${esc(p.title)}</div><div class="pub-note">${esc(p.note)}</div><div class="pub-actions"><a class="pub-link" href="${attr(p.url)}" target="_blank" rel="noopener noreferrer">Открыть ${ic('external')}</a><button class="copy-btn" type="button" data-copy="${attr(p.url)}" data-copy-msg="Ссылка скопирована" title="Скопировать ссылку">${ic('copy')}</button></div></div></div>`).join('');
-  const pr = data.prWave.map(item => Object.assign({}, item, { current: prState(item) }));
+  const channelsHtml = getColl('channels').map(channelCard).join('');
+  const pubHtml = getColl('published').map(p => `<div class="published-row"><span class="pub-status ${p.status === 'warn' ? 'warn' : ''}" title="${p.status === 'warn' ? 'Есть замечание' : 'Опубликовано'}"></span><span class="pub-platform ${esc(p.platform.toLowerCase())}">${esc(p.platform)}</span><div class="pub-main"><div class="pub-title">${esc(p.title)}</div><div class="pub-note">${esc(p.note)}</div><div class="pub-actions"><a class="pub-link" href="${attr(p.url)}" target="_blank" rel="noopener noreferrer">Открыть ${ic('external')}</a><button class="copy-btn" type="button" data-copy="${attr(p.url)}" data-copy-msg="Ссылка скопирована" title="Скопировать ссылку">${ic('copy')}</button><button class="copy-btn" type="button" data-action="edit-collection" data-kind="published" data-id="${attr(p.id)}" title="Редактировать запись" aria-label="Редактировать запись">${ic('edit')}</button></div></div></div>`).join('');
+  const pr = getColl('prWave').map(item => Object.assign({}, item, { current: prState(item) }));
   const sentCount = pr.filter(p => ['awaiting', 'replied', 'declined'].includes(p.current.status)).length;
   const repliedCount = pr.filter(p => p.current.status === 'replied').length;
   const prHtml = pr.map(p => {
@@ -855,7 +1324,7 @@ function viewChannels() {
     const opts = Object.keys(PR_STATUSES).map(k => '<option value="' + k + '"' + (p.current.status === k ? ' selected' : '') + '>' + PR_STATUSES[k].label + '</option>').join('');
     const contactHtml = /^https?:/.test(p.contact) ? '<a href="' + attr(p.contact) + '" target="_blank" rel="noopener noreferrer">' + esc(p.contact) + '</a>' : (p.contact.indexOf('@') > 0 ? '<a href="mailto:' + attr(p.contact) + '">' + esc(p.contact) + '</a>' : esc(p.contact || ''));
     return `<article class="pr-card">
-      <div class="pr-head"><span class="pr-id">${esc(p.id)}</span><span class="pr-name">${esc(p.name)}</span><span class="pr-target">${esc(p.target)}</span></div>
+      <div class="pr-head"><span class="pr-id">${esc(p.id)}</span><span class="pr-name">${esc(p.name)}</span><span class="pr-target">${esc(p.target)}</span><button class="copy-btn" type="button" data-action="edit-collection" data-kind="prWave" data-id="${attr(p.id)}" title="Редактировать касание" aria-label="Редактировать касание">${ic('edit')}</button></div>
       <div class="pr-meta"><span>${ic('send')} ${esc(p.channel)}</span><span class="dot-sep"></span><span>${contactHtml}</span>${p.sentAt ? '<span class="dot-sep"></span><span>отправлено ' + esc(p.sentAt) + '</span>' : ''}</div>
       <div class="pr-note">${esc(p.note)}</div>
       <div class="pr-controls">
@@ -865,12 +1334,12 @@ function viewChannels() {
       </div>
     </article>`;
   }).join('');
-  const articles = data.prArticles.map(a => { const stLabel = a.status === 'not_published' ? 'Не опубликовано' : 'Черновик / статусы'; const stClass = a.status === 'not_published' ? 'pill-yellow' : 'pill-blue'; return `<div class="pr-article"><span class="doc-ico">${ic('file')}</span><div style="flex:1;min-width:0"><div class="pr-article-title">${esc(a.title)}</div><div class="pr-article-note">${esc(a.note)}</div><div class="dir-actions"><span class="pill ${stClass}">${stLabel}</span><button class="btn btn-ghost btn-xs" type="button" data-copy="${attr(a.path)}" data-copy-msg="Путь к файлу скопирован">${ic('copy')} Путь</button><button class="btn btn-ghost btn-xs" type="button" data-open-doc-path="${attr(a.path)}">${ic('external')} GitHub</button></div></div></div>`; }).join('');
-  const dtypes = Array.from(new Set(data.prDirectory.map(d => d.type).filter(Boolean)));
+  const articles = getColl('prArticles').map(a => { const stLabel = a.status === 'published' ? 'Опубликовано' : a.status === 'not_published' ? 'Не опубликовано' : 'Черновик / статусы'; const stClass = a.status === 'published' ? 'pill-green' : a.status === 'not_published' ? 'pill-yellow' : 'pill-blue'; return `<div class="pr-article"><span class="doc-ico">${ic('file')}</span><div style="flex:1;min-width:0"><div class="pr-article-title">${esc(a.title)}</div><div class="pr-article-note">${esc(a.note)}</div><div class="dir-actions"><span class="pill ${stClass}">${stLabel}</span><button class="btn btn-ghost btn-xs" type="button" data-copy="${attr(a.path)}" data-copy-msg="Путь к файлу скопирован">${ic('copy')} Путь</button><button class="btn btn-ghost btn-xs" type="button" data-open-doc-path="${attr(a.path)}">${ic('external')} GitHub</button><button class="copy-btn" type="button" data-action="edit-collection" data-kind="prArticles" data-id="${attr(a.id)}" title="Редактировать материал" aria-label="Редактировать материал">${ic('edit')}</button></div></div></div>`; }).join('');
+  const dtypes = Array.from(new Set(getColl('prDirectory').map(d => d.type).filter(Boolean)));
   const typeOpts = '<option value="all">Все типы</option>' + dtypes.map(t => '<option value="' + attr(t) + '"' + (ui.channels.type === t ? ' selected' : '') + '>' + esc(t) + '</option>').join('');
   const prioOpts = '<option value="all">Любой приоритет</option>' + ['A', 'B', 'C', 'D'].map(p => '<option value="' + p + '"' + (ui.channels.priority === p ? ' selected' : '') + '>Приоритет ' + p + '</option>').join('');
   const dq = (ui.channels.search || '').trim().toLowerCase();
-  const dir = data.prDirectory.filter(d => {
+  const dir = getColl('prDirectory').filter(d => {
     if (ui.channels.type !== 'all' && d.type !== ui.channels.type) return false;
     if (ui.channels.priority !== 'all' && d.priority !== ui.channels.priority) return false;
     if (dq && ![d.id, d.name, d.type, d.audience, d.note, d.contact].join(' ').toLowerCase().includes(dq)) return false;
@@ -883,26 +1352,30 @@ function viewChannels() {
       <div class="dir-aud">${esc(d.audience || '')}${d.free ? ' · ' + esc(d.free) : ''}</div>
       ${d.note ? '<div class="dir-note">' + esc(d.note) + '</div>' : ''}
       ${d.contact ? '<div class="dir-aud">Контакт: ' + esc(d.contact) + '</div>' : ''}
-      <div class="dir-actions"><a class="btn btn-ghost btn-xs" href="${attr(d.url)}" target="_blank" rel="noopener noreferrer">${ic('external')} Открыть</a><button class="copy-btn" type="button" data-copy="${attr(d.url)}" data-copy-msg="Ссылка скопирована" title="Скопировать ссылку">${ic('copy')}</button></div>
+      <div class="dir-actions"><a class="btn btn-ghost btn-xs" href="${attr(d.url)}" target="_blank" rel="noopener noreferrer">${ic('external')} Открыть</a><button class="copy-btn" type="button" data-copy="${attr(d.url)}" data-copy-msg="Ссылка скопирована" title="Скопировать ссылку">${ic('copy')}</button><button class="copy-btn" type="button" data-action="edit-collection" data-kind="prDirectory" data-id="${attr(d.id)}" title="Редактировать площадку" aria-label="Редактировать площадку">${ic('edit')}</button></div>
     </div>
   </article>`).join('');
+  const m01 = pr.find(p => p.id === 'M-01'); const m01Status = m01 ? m01.current.status : '';
+  const m01Text = m01Status === 'replied' ? 'M-01 (Pikabu) ответили — зафиксировать материалы.' : m01Status === 'awaiting' ? 'M-01 (Pikabu) ждёт ответа.' : m01Status === 'declined' ? 'M-01 (Pikabu) — отказ.' : m01Status === 'blocked' ? 'M-01 (Pikabu) не отправлено: у новой учётки нет личных сообщений, комментарии не спамим.' : 'M-01 (Pikabu) не отправлено.';
+  const unpublishedArts = getColl('prArticles').filter(a => ['dtf', 'pikabu'].includes(a.id) && a.status !== 'published').map(a => a.id === 'dtf' ? 'DTF-статья' : 'Pikabu-статья');
+  const artText = unpublishedArts.length ? unpublishedArts.join(' и ') + ' не опубликованы — нужно решение владельца.' : 'Статьи опубликованы.';
   return `
   <section class="section">
-    <div class="sec-head"><div><div class="eyebrow">ОФИЦИАЛЬНЫЕ КАНАЛЫ</div><h2>Где мы есть</h2><p>Ссылки, метрики и что проверить. Открываются в новой вкладке; иконка копирует ссылку.</p></div><div class="sec-side"><span class="pill">обновлено 22.12.2026</span></div></div>
+    <div class="sec-head"><div><div class="eyebrow">ОФИЦИАЛЬНЫЕ КАНАЛЫ</div><h2>Где мы есть</h2><p>Ссылки, метрики и что проверить. Открываются в новой вкладке; иконка копирует ссылку. Карточки можно редактировать, добавлять и удалять.</p></div><div class="sec-side"><span class="pill">обновлено 22.12.2026</span><button class="btn btn-primary btn-sm" type="button" data-action="new-collection" data-kind="channels">${ic('plus')} Канал</button></div></div>
     <div class="channel-grid">${channelsHtml}</div>
   </section>
   <section class="section">
-    <div class="sec-head"><div><div class="eyebrow">ОПУБЛИКОВАНО</div><h2>Журнал публикаций</h2><p>9 ссылок на уже вышедшие материалы. Жёлтая точка — есть что улучшить (подпись/ссылка).</p></div><span class="pill pill-green">${data.published.length} ссылок</span></div>
+    <div class="sec-head"><div><div class="eyebrow">ОПУБЛИКОВАНО</div><h2>Журнал публикаций</h2><p>Ссылки на уже вышедшие материалы. Жёлтая точка — есть что улучшить (подпись/ссылка). Записи можно добавлять и редактировать.</p></div><div class="sec-side"><span class="pill pill-green">${getColl('published').length} ссылок</span><button class="btn btn-primary btn-sm" type="button" data-action="new-collection" data-kind="published">${ic('plus')} Запись</button></div></div>
     <div class="published-list">${pubHtml}</div>
   </section>
   <section class="section">
-    <div class="sec-head"><div><div class="eyebrow">PR · ПЕРВАЯ ВОЛНА</div><h2>Касания и ответы</h2><p>Отправлено 22.12.2026. Follow-up — один раз, не раньше 29–31.12 и только если ответа нет.</p></div><span class="pill pill-teal">${sentCount} / 5 отправлено</span></div>
-    <div class="pr-summary">${ic('info')}<span><b>${sentCount} из 5</b> касаний отправлены · <b>${repliedCount}</b> ${plural(repliedCount, 'ответ', 'ответа', 'ответов')}. M-01 (Pikabu) не отправлено: у новой учётки нет личных сообщений, комментарии не спамим. DTF/Pikabu-статьи не опубликованы — нужно решение владельца.</span></div>
+    <div class="sec-head"><div><div class="eyebrow">PR · ПЕРВАЯ ВОЛНА</div><h2>Касания и ответы</h2><p>Отправлено 22.12.2026. Follow-up — один раз, не раньше 29–31.12 и только если ответа нет. Касания и ответы редактируются.</p></div><div class="sec-side"><span class="pill pill-teal">${sentCount} / ${pr.length} отправлено</span><button class="btn btn-primary btn-sm" type="button" data-action="new-collection" data-kind="prWave">${ic('plus')} Касание</button></div></div>
+    <div class="pr-summary">${ic('info')}<span><b>${sentCount} из ${pr.length}</b> касаний отправлены · <b>${repliedCount}</b> ${plural(repliedCount, 'ответ', 'ответа', 'ответов')}. ${m01Text} ${artText}</span></div>
     <div class="pr-layout">
       <div class="pr-wave">${prHtml}</div>
       <aside class="pr-side">
         <div class="panel" style="padding:12px">
-          <div class="panel-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px"><span class="panel-title" style="font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--text-2)">Материалы и статусы</span><span class="pill pill-yellow">не опубликовано</span></div>
+          <div class="panel-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px"><span class="panel-title" style="font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--text-2)">Материалы и статусы</span><span style="display:flex;gap:6px;align-items:center"><span class="pill pill-yellow">${getColl('prArticles').filter(a => a.status !== 'published').length} не опубл.</span><button class="copy-btn" type="button" data-action="new-collection" data-kind="prArticles" title="Добавить материал" aria-label="Добавить материал">${ic('plus')}</button></span></div>
           <div style="display:flex;flex-direction:column;gap:7px">${articles}</div>
         </div>
         <div class="panel" style="padding:12px">
@@ -913,12 +1386,12 @@ function viewChannels() {
     </div>
   </section>
   <section class="section">
-    <div class="sec-head"><div><div class="eyebrow">PR-КАТАЛОГ · 26 ПЛОЩАДОК</div><h2>Куда ещё можно</h2><p>Полный список из <code class="mono">05_PR/community_list.csv</code>. Приоритет A — первая очередь; остальные — после результата первой волны.</p></div><span class="pill">${data.prDirectory.length} площадок</span></div>
+    <div class="sec-head"><div><div class="eyebrow">PR-КАТАЛОГ</div><h2>Куда ещё можно</h2><p>Полный список из <code class="mono">05_PR/community_list.csv</code>. Приоритет A — первая очередь; остальные — после результата первой волны. Площадки можно добавлять и редактировать.</p></div><div class="sec-side"><span class="pill">${getColl('prDirectory').length} площадок</span><button class="btn btn-primary btn-sm" type="button" data-action="new-collection" data-kind="prDirectory">${ic('plus')} Площадка</button></div></div>
     <div class="dir-toolbar">
       <label class="search-field" style="max-width:300px">${ic('search')}<input id="pr-search" type="search" placeholder="Найти площадку…" value="${attr(ui.channels.search)}"></label>
       <select class="filter-select" id="pr-type">${typeOpts}</select>
       <select class="filter-select" id="pr-priority">${prioOpts}</select>
-      <span class="dir-summary">Показано ${dir.length} из ${data.prDirectory.length}</span>
+      <span class="dir-summary">Показано ${dir.length} из ${getColl('prDirectory').length}</span>
     </div>
     <div class="dir-grid">${dirHtml || '<div class="empty-state">Ничего не нашлось</div>'}</div>
   </section>`;
@@ -959,23 +1432,44 @@ function viewDocs() {
 
 /* ---------- settings ---------- */
 function localStats() {
-  const lists = getChecklists();
-  let marked = 0; lists.forEach(l => l.items.forEach(i => { if (isChecked(i)) marked++; }));
+  const lists = getChecklists(); let marked = 0, checkTotal = 0; lists.forEach(l => l.items.forEach(i => { checkTotal++; if (isChecked(i)) marked++; }));
+  const items = getItems(); const active = items.filter(i => !isTerminalStatus(i.type, i.status));
   return {
-    checks: Object.keys(state.checks).length,
-    calendar: Object.keys(state.calendar).length,
-    film: Object.keys(state.film).length,
-    pr: Object.keys(state.pr).length,
+    checks: Object.keys(state.checks || {}).length,
+    calendar: Object.keys(state.calendar || {}).length,
+    calendarCustom: (state.calendarCustom || []).length,
+    film: Object.keys(state.film || {}).length,
+    pr: Object.keys(state.pr || {}).length,
     notes: getNotes().length,
     customLists: (state.customLists || []).length,
-    marked
+    marked, checkTotal, lists: lists.length,
+    items: items.length, itemsActive: active.length, itemsOverdue: items.filter(isOverdueItem).length, itemsPinned: items.filter(i => i.pinned && !isTerminalStatus(i.type, i.status)).length,
+    itemsCustom: (state.customItems || []).length,
+    itemEdits: Object.keys(state.itemOverrides || {}).length,
+    tasks: items.filter(i => i.type === 'task').length, plans: items.filter(i => i.type === 'plan').length, events: items.filter(i => i.type === 'event').length,
+    collections: Object.keys(state.collections || {}).length,
+    activity: (state.activity || []).length
   };
+}
+function activityLogHtml(limit) {
+  const log = (state.activity || []).slice(0, limit || 14);
+  if (!log.length) return '<div class="auto-log-empty">Пока событий нет. Измени задачу, перенеси срок, выполни повторяющуюся карточку или отредактируй публикацию — событие появится здесь.</div>';
+  return log.map(a => { const k = a.kind || 'auto'; return `<div class="activity-row"><span class="activity-dot kind-${attr(k)}"></span><div class="activity-body"><div class="activity-text">${esc(a.text)}</div><time class="activity-time">${esc(formatUpdated(a.at))}</time></div></div>`; }).join('');
 }
 function viewSettings() {
   const st = localStats();
   const theme = document.documentElement.getAttribute('data-theme') || 'dark';
+  const settings = state.settings || {};
+  const toggle = (key, title, desc) => `<label class="auto-toggle"><input type="checkbox" data-setting="${attr(key)}" ${settings[key] !== false ? 'checked' : ''}><span class="auto-toggle-box">${ic('check')}</span><span class="auto-toggle-text"><b>${esc(title)}</b><small>${esc(desc)}</small></span></label>`;
+  const rules = [
+    ['1', 'Фокус собирается сам', 'В «Фокусе на сегодня» — всё, у чего срок или плановая дата = сегодня, просроченные, закреплённые карточки, публикации на сегодня и шаги чек-листов со сроком.'],
+    ['2', 'Повторы переносятся при выполнении', 'Карточка с повтором при переводе в «Готово» / «Выполнено» / «Проведено» получает следующий срок (день, будни, неделя, месяц) и возвращается в работу.'],
+    ['3', 'Даты и недели считаются сами', 'Неделя публикации пересчитывается от даты (старт кампании 22.12.2026). Просрочка и дни просрочки считаются от сегодняшней даты.'],
+    ['4', 'Публикации и чек-листы подтягиваются', 'Публикации на сегодня и пункты чек-листов со сроком ≤ сегодня автоматически попадают в фокус — если включены переключатели выше.'],
+    ['5', 'Каждое изменение попадает в журнал', 'Создание, смена статуса, перенос даты, повтор, удаление и правки сохраняются в журнале ниже и в резервной копии.']
+  ];
   return `
-  <div class="page-lead">Доступ, оформление и резервная копия. Содержимое хранится в зашифрованном виде; изменения — только в этом браузере.</div>
+  <div class="page-lead">Доступ, оформление, автоматизация и резервная копия. Содержимое хранится зашифрованным; изменения — только в этом браузере.</div>
   <div class="settings-grid">
     <section class="setting-card">
       <div class="setting-head"><span class="setting-ico">${ic('shield')}</span><span class="setting-title">Доступ и шифрование</span></div>
@@ -994,19 +1488,36 @@ function viewSettings() {
       <div class="setting-text">Тёмная тема включена по умолчанию. Светлая — для дневной работы; выбор запоминается на устройстве.</div>
       <div class="theme-pills"><button class="theme-pill ${theme === 'dark' ? 'active' : ''}" type="button" data-action="set-theme" data-theme-value="dark">${ic('moon')} Тёмная</button><button class="theme-pill ${theme === 'light' ? 'active' : ''}" type="button" data-action="set-theme" data-theme-value="light">${ic('sun')} Светлая</button></div>
       <div class="setting-list" style="margin-top:14px">
-        <div class="setting-line"><span>Версия рабочего стола</span><b>1.0 · 22.12.2026</b></div>
+        <div class="setting-line"><span>Версия рабочего стола</span><b>2.0 · 23.12.2026</b></div>
         <div class="setting-line"><span>Данные собраны</span><b>${formatUpdated(data.meta.updatedAt)}</b></div>
         <div class="setting-line"><span>Часовой пояс</span><b>Asia/Barnaul</b></div>
+        <div class="setting-line"><span>Правила ИИ</span><b>${ic('zap')} автоматизация включена</b></div>
       </div>
+    </section>
+    <section class="setting-card wide" id="automation">
+      <div class="setting-head"><span class="setting-ico">${ic('zap')}</span><span class="setting-title">Автоматизация</span><span class="pill pill-teal" style="margin-left:auto">${ic('zap')} ${(state.activity || []).length} событий в журнале</span></div>
+      <div class="setting-text">Рабочий стол сам следит за сроками, повторами, публикациями и шагами чек-листов. Переключатели применяются сразу и сохраняются в этом браузере.</div>
+      <div class="auto-grid">
+        ${toggle('autoRepeat', 'Повторы при выполнении', 'Выполненная карточка с повтором сама переносится на следующую дату и возвращается в работу.')}
+        ${toggle('focusOverdue', 'Просроченные в фокусе', 'Просроченные дела и шаги чек-листов остаются в «Фокусе на сегодня», пока не выполнены или не перенесены.')}
+        ${toggle('focusPublications', 'Публикации на сегодня', 'Публикации из контент-плана с датой «сегодня» и статусом не «Опубликовано» попадают в фокус.')}
+        ${toggle('focusChecklist', 'Шаги чек-листов со сроком', 'Невыполненные пункты чек-листов со сроком ≤ сегодня попадают в фокус.')}
+      </div>
+      <div class="auto-rules">${rules.map(r => '<div class="auto-rule"><span class="auto-num">' + r[0] + '</span><div><b>' + esc(r[1]) + '</b><small>' + esc(r[2]) + '</small></div></div>').join('')}</div>
+      <div class="auto-log-head"><span class="auto-log-title">${ic('clock')} Журнал автоматизации</span><span class="auto-log-sub">последние ${Math.min(14, (state.activity || []).length)} из ${(state.activity || []).length} · хранится в резервной копии</span></div>
+      <div class="auto-log">${activityLogHtml(14)}</div>
     </section>
     <section class="setting-card wide">
       <div class="setting-head"><span class="setting-ico">${ic('download')}</span><span class="setting-title">Локальные изменения и резервная копия</span></div>
-      <div class="setting-text">Отметки чек-листов, статусы публикаций, правки PR, заметки и отметки площадок сохраняются в этом браузере. Чтобы перенести их на другое устройство или не потерять при очистке браузера — скачай резервную копию.</div>
+      <div class="setting-text">Карточки, даты, статусы, чек-листы, календарь, заметки, каналы и PR сохраняются в этом браузере. Чтобы перенести их на другое устройство или не потерять при очистке браузера — скачай резервную копию (JSON содержит все новые поля планера).</div>
       <div class="setting-list">
+        <div class="setting-line"><span>Карточек на досках</span><b>${st.items} · ${st.tasks} задач / ${st.plans} планов / ${st.events} событий</b></div>
+        <div class="setting-line"><span>Активных / просрочено / закреплено</span><b>${st.itemsActive} / ${st.itemsOverdue} / ${st.itemsPinned}</b></div>
+        <div class="setting-line"><span>Своих карточек / правок базы</span><b>${st.itemsCustom} / ${st.itemEdits}</b></div>
+        <div class="setting-line"><span>Отмечено пунктов чек-листов</span><b>${st.marked} / ${st.checkTotal} (${st.lists} списков)</b></div>
+        <div class="setting-line"><span>Правок публикаций / своих публикаций</span><b>${st.calendar} / ${st.calendarCustom}</b></div>
         <div class="setting-line"><span>Заметок</span><b>${st.notes}</b></div>
-        <div class="setting-line"><span>Отмечено пунктов чек-листов</span><b>${st.marked} / ${getChecklists().reduce((a, l) => a + l.items.length, 0)}</b></div>
-        <div class="setting-line"><span>Изменено статусов публикаций</span><b>${st.calendar}</b></div>
-        <div class="setting-line"><span>Отмечено площадок фильма</span><b>${Object.keys(state.film).filter(id => { const p = data.filmParts.find(x => x.id === id); return p && filmDoneCount(p) > 0; }).length} / 4 части</b></div>
+        <div class="setting-line"><span>Отмечено площадок фильма</span><b>${Object.keys(state.film || {}).filter(id => { const p = getFilmParts().find(x => x.id === id); return p && filmDoneCount(p) > 0; }).length} / ${getFilmParts().length} части</b></div>
         <div class="setting-line"><span>Изменено PR-касаний</span><b>${st.pr}</b></div>
       </div>
       <div class="setting-actions">
@@ -1018,7 +1529,7 @@ function viewSettings() {
     </section>
     <section class="setting-card wide">
       <div class="setting-head"><span class="setting-ico">${ic('file')}</span><span class="setting-title">О рабочем столе</span></div>
-      <div class="setting-text">Приватный рабочий стол ZGames для публикаций, контента и продвижения Safe Zone Runner. Исходники и отчёты — в приватном репозитории <a href="${attr(data.meta.repo)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-2)">safe-zone-runner-marketing</a>; публичная страница содержит только зашифрованный vault и интерфейс.</div>
+      <div class="setting-text">Приватный рабочий стол ZGames v2: доски задач, планов и событий, динамический фокус, контент-план, чек-листы и продвижение Safe Zone Runner. Исходники и отчёты — в приватном репозитории <a href="${attr(data.meta.repo)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-2)">safe-zone-runner-marketing</a>; публичная страница содержит только зашифрованный vault и интерфейс.</div>
       <div class="setting-actions">
         <button class="btn btn-ghost" type="button" data-copy="${attr(data.meta.repo)}" data-copy-msg="Ссылка на приватный репозиторий скопирована">${ic('copy')} Репозиторий исходников</button>
         <button class="btn btn-ghost" type="button" data-copy="${attr(data.meta.publicUrl || 'https://zgamesru.github.io/marketing/')}" data-copy-msg="Ссылка на рабочий стол скопирована">${ic('link')} Ссылка на рабочий стол</button>
@@ -1026,7 +1537,6 @@ function viewSettings() {
     </section>
   </div>`;
 }
-
 
 /* ---------- modal / drawer ---------- */
 let activeCalendarId = null;
@@ -1039,60 +1549,244 @@ function closeModalInternal() {
   const root = $('#modal-root'); if (root) root.innerHTML = '';
   activeCalendarId = null; activeFilmId = null; updateBodyLock();
 }
+function formFieldHtml(f, values, isEdit) {
+  const val = values[f.name] == null ? '' : values[f.name];
+  const cls = 'form-field' + (f.wide ? ' form-wide' : '');
+  let input = '';
+  const req = f.required ? ' required' : '';
+  if (f.type === 'textarea') input = `<textarea class="form-textarea" name="${attr(f.name)}" rows="${f.rows || 3}" placeholder="${attr(f.placeholder || '')}"${req}>${esc(val)}</textarea>`;
+  else if (f.type === 'select') input = `<select class="form-select" name="${attr(f.name)}"${req}>${(f.options || []).map(([v, l]) => '<option value="' + attr(v) + '"' + (String(val) === String(v) ? ' selected' : '') + '>' + esc(l) + '</option>').join('')}</select>`;
+  else if (f.type === 'color') input = `<input class="form-color" type="color" name="${attr(f.name)}" value="${attr(val || f.default || '#8ab4ff')}">`;
+  else input = `<input class="form-input" type="${f.type || 'text'}" name="${attr(f.name)}" value="${attr(val)}" placeholder="${attr(f.placeholder || '')}"${req}${f.readonly ? ' readonly' : ''} autocomplete="off">`;
+  return `<div class="${cls}"><label class="form-label">${esc(f.label)}${f.required ? ' <span class="req">*</span>' : ''}</label>${input}${f.hint ? '<div class="form-hint">' + esc(f.hint) + '</div>' : ''}</div>`;
+}
+function selectOptionsHtml(options, val) { return (options || []).map(([v, l]) => '<option value="' + attr(v) + '"' + (String(val) === String(v) ? ' selected' : '') + '>' + esc(l) + '</option>').join(''); }
+function openItemModal(id, defaults) {
+  const existing = id ? findItem(id) : null;
+  if (id && !existing) return;
+  const d = defaults || {}; const tk = todayKey(); const isNew = !existing;
+  const type = existing ? existing.type : (d.type || 'task');
+  const item = existing || { type, title: d.title || '', status: d.status || firstStatus(type), date: d.date !== undefined ? d.date : (d.today ? tk : (type === 'event' ? tk : '')), dueDate: d.dueDate !== undefined ? d.dueDate : (d.today ? tk : ''), time: d.time || '', priority: d.priority || 'medium', recurrence: 'none', tags: [], note: '', pinned: !!d.pinned, link: '' };
+  const b = BOARD_DEFS[boardOfType(type)]; const stList = STATUS_DEFS[item.type] || STATUS_DEFS.task;
+  const html = `<div class="drawer-backdrop"><aside class="drawer" role="dialog" aria-modal="true" aria-label="${isNew ? 'Новый элемент' : 'Редактирование'}">
+    <form class="drawer-form" id="item-form" data-form="item-editor" data-orig-id="${attr(existing ? existing.id : '')}" data-orig-type="${attr(item.type)}" data-orig-status="${attr(item.status)}">
+      <div class="drawer-head">
+        <div class="modal-head-main">
+          <div class="modal-eyebrow">${isNew ? 'НОВАЯ КАРТОЧКА' : 'КАРТОЧКА · ' + esc(typeLabel(item.type)).toUpperCase()}</div>
+          <div class="modal-title">${isNew ? 'Новый элемент планера' : 'Редактировать'}</div>
+          <div class="modal-sub">${isNew ? 'Задача, план или событие. После сохранения появится на своей доске и в фокусе, если срок совпадает с сегодня.' : 'Меняй статус, плановую дату, срок, повтор и заметки — доски и фокус обновятся автоматически.'}</div>
+        </div>
+        <button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">${ic('x')}</button>
+      </div>
+      <div class="drawer-body">
+        <div class="form-grid">
+          <div class="form-field form-wide"><label class="form-label">Название <span class="req">*</span></label><input class="form-input" id="item-title" name="title" type="text" value="${attr(item.title)}" placeholder="Что нужно сделать?" required autocomplete="off"></div>
+          <div class="form-field"><label class="form-label">Тип</label><select class="form-select" id="item-type" name="type">${selectOptionsHtml([['task', 'Задача'], ['plan', 'План'], ['event', 'Событие']], item.type)}</select></div>
+          <div class="form-field"><label class="form-label">Статус</label><select class="form-select" id="item-status" name="status">${selectOptionsHtml(stList.map(s => [s.id, s.label]), item.status)}</select></div>
+          <div class="form-field"><label class="form-label">Плановая дата</label><input class="form-input" type="date" name="date" value="${attr(item.date || '')}"><div class="form-hint">${item.type === 'event' ? 'Дата события.' : 'Когда планируешь начать или сделать.'}</div></div>
+          <div class="form-field"><label class="form-label">Срок / дедлайн</label><input class="form-input" type="date" name="dueDate" value="${attr(item.dueDate || '')}"><div class="form-hint">Крайний срок. В фокусе учитываются обе даты.</div></div>
+          <div class="form-field"><label class="form-label">Время</label><input class="form-input" type="time" name="time" value="${attr(item.time || '')}"><div class="form-hint">Необязательно; для событий и напоминаний.</div></div>
+          <div class="form-field"><label class="form-label">Приоритет</label><select class="form-select" name="priority">${selectOptionsHtml(Object.keys(PRIORITIES).map(k => [k, PRIORITIES[k].label]), item.priority)}</select></div>
+          <div class="form-field"><label class="form-label">Повтор</label><select class="form-select" name="recurrence">${selectOptionsHtml(Object.keys(RECURRENCES).map(k => [k, RECURRENCES[k].label]), item.recurrence || 'none')}</select><div class="form-hint">При выполнении повторяющаяся карточка сама переедет на следующую дату.</div></div>
+          <div class="form-field"><label class="form-label">Теги</label><input class="form-input" type="text" name="tags" value="${attr((item.tags || []).join(', '))}" placeholder="через запятую: релиз, контент"></div>
+          <div class="form-field form-wide"><label class="form-label">Ссылка</label><input class="form-input" type="url" name="link" value="${attr(item.link || '')}" placeholder="https://… (необязательно)"></div>
+          <div class="form-field form-wide"><label class="form-label">Заметка / описание</label><textarea class="form-textarea" name="note" rows="4" placeholder="Детали, чек-план, ссылки на материалы…">${esc(item.note || '')}</textarea></div>
+          <label class="form-check form-wide"><input type="checkbox" name="pinned" ${item.pinned ? 'checked' : ''}><span><b>Закрепить в «Фокусе на сегодня»</b><small>Карточка будет видна в фокусе даже без сегодняшней даты, пока закреплена.</small></span></label>
+        </div>
+        ${existing ? '<div class="form-meta">Создано: ' + formatUpdated(existing.createdAt) + ' · изменено: ' + formatUpdated(existing.updatedAt || existing.createdAt) + '</div>' : ''}
+      </div>
+      <div class="drawer-foot drawer-foot-split">
+        <div class="drawer-foot-left">${existing ? '<button class="btn btn-danger btn-sm" type="button" data-action="delete-item" data-item-id="' + attr(existing.id) + '">' + ic('trash') + ' Удалить</button><button class="btn btn-ghost btn-sm" type="button" data-action="duplicate-item" data-item-id="' + attr(existing.id) + '">' + ic('copy') + ' Дублировать</button>' : ''}</div>
+        <div class="drawer-foot-right"><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Отмена</button><button class="btn btn-primary btn-sm" type="submit">${ic('check')} Сохранить</button></div>
+      </div>
+    </form>
+  </aside></div>`;
+  $('#modal-root').innerHTML = html; updateBodyLock();
+  setTimeout(() => { const el = $('#item-title'); if (el) { el.focus(); if (isNew) try { const n = el.value.length; el.setSelectionRange(n, n); } catch (e) {} } }, 60);
+}
+function openChecklistItemModal(listId, itemId) {
+  const list = getChecklists().find(l => l.id === listId); if (!list) return; const item = list.items.find(i => i.id === itemId); if (!item) return;
+  const html = `<div class="modal-backdrop"><div class="modal form-modal" role="dialog" aria-modal="true" aria-label="Редактировать пункт">
+    <form data-form="check-item-editor" data-list-id="${attr(listId)}" data-item-id="${attr(itemId)}">
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-eyebrow">${esc(list.title)}</div><div class="modal-title">Редактировать пункт</div><div class="modal-sub">Можно изменить текст, подсказку и срок. Пункт со сроком сам появляется в «Фокусе».</div></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">${ic('x')}</button></div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="form-field form-wide"><label class="form-label">Текст пункта <span class="req">*</span></label><textarea class="form-textarea" name="text" rows="3" required>${esc(item.text)}</textarea></div>
+          <div class="form-field form-wide"><label class="form-label">Подсказка / детали</label><textarea class="form-textarea" name="hint" rows="2" placeholder="Необязательно">${esc(item.hint || '')}</textarea></div>
+          <div class="form-field"><label class="form-label">Срок</label><input class="form-input" type="date" name="dueDate" value="${attr(item.dueDate || '')}"><div class="form-hint">Если срок сегодня или прошёл — пункт попадёт в фокус.</div></div>
+          <div class="form-field"><label class="form-label">Статус</label><div class="form-static">${isChecked(item) ? 'Выполнен' : 'Не выполнен'}</div></div>
+        </div>
+      </div>
+      <div class="modal-actions form-actions"><button class="btn btn-danger btn-sm" type="button" data-action="delete-check-item" data-list-id="${attr(listId)}" data-item-id="${attr(itemId)}">${ic('trash')} Удалить пункт</button><span style="flex:1"></span><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Отмена</button><button class="btn btn-primary btn-sm" type="submit">${ic('check')} Сохранить</button></div>
+    </form>
+  </div></div>`;
+  $('#modal-root').innerHTML = html; updateBodyLock();
+}
+function openChecklistMetaModal(listId) {
+  const list = getChecklists().find(l => l.id === listId); if (!list) return;
+  const iconOpts = [['check', 'Галочка'], ['rocket', 'Ракета'], ['send', 'Отправка'], ['chart', 'График'], ['film', 'Фильм'], ['calendar', 'Календарь'], ['globe', 'Глобус'], ['note', 'Заметка'], ['shield', 'Щит']];
+  const html = `<div class="modal-backdrop"><div class="modal form-modal" role="dialog" aria-modal="true" aria-label="Редактировать чек-лист">
+    <form data-form="checklist-meta" data-list-id="${attr(listId)}">
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-eyebrow">ЧЕК-ЛИСТ</div><div class="modal-title">Настройки списка</div><div class="modal-sub">Название, описание и иконка. Удаление списка скрывает его; сброс локальных изменений вернёт исходные.</div></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">${ic('x')}</button></div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="form-field form-wide"><label class="form-label">Название <span class="req">*</span></label><input class="form-input" name="title" type="text" value="${attr(list.title)}" required autocomplete="off"></div>
+          <div class="form-field form-wide"><label class="form-label">Описание</label><textarea class="form-textarea" name="description" rows="2">${esc(list.description || '')}</textarea></div>
+          <div class="form-field"><label class="form-label">Иконка</label><select class="form-select" name="icon">${selectOptionsHtml(iconOpts, list.icon || 'check')}</select></div>
+        </div>
+      </div>
+      <div class="modal-actions form-actions"><button class="btn btn-danger btn-sm" type="button" data-action="delete-checklist" data-checklist-id="${attr(listId)}">${ic('trash')} Удалить список</button><span style="flex:1"></span><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Отмена</button><button class="btn btn-primary btn-sm" type="submit">${ic('check')} Сохранить</button></div>
+    </form>
+  </div></div>`;
+  $('#modal-root').innerHTML = html; updateBodyLock();
+}
+
 function openCalendarModal(id) {
-  const item = data.calendar.find(x => x.id === id); if (!item) return;
-  activeCalendarId = id;
-  const cs = calState(item); const ti = typeInfo(item.type); const d = parseYmd(item.date);
-  const stageOpts = STAGE_ORDER.map(k => '<option value="' + k + '"' + (cs.stage === k ? ' selected' : '') + '>' + STAGES[k].label + '</option>').join('');
+  const item = allCalendar().find(x => x.id === id); if (!item) return;
+  activeCalendarId = id; const cs = calState(item); const ov = (state.calendar || {})[id] || {};
+  const types = Array.from(new Set(['Reel', 'Текстовый пост', 'Публикация о разработке', 'Stories'].concat(allCalendar().map(x => x.type))));
+  const stageList = STAGE_ORDER.indexOf(cs.stage) >= 0 ? STAGE_ORDER : [cs.stage].concat(STAGE_ORDER);
+  const pillars = Array.from(new Set(allCalendar().map(x => x.pillar).filter(Boolean)));
   const doc = data.docs.find(x => x.path === item.contentDoc);
-  const copyCaption = item.caption || item.body || '';
-  const platforms = item.platforms.map(p => '<span class="pill pill-cream">' + esc(p) + '</span>').join('');
-  const html = `<div class="drawer-backdrop" data-close-backdrop><aside class="drawer" role="dialog" aria-modal="true" aria-label="Публикация ${esc(item.id)}">
-    <div class="drawer-head">
-      <div class="modal-head-main">
-        <div class="modal-eyebrow"><span class="type-badge ${ti.cls}" style="margin-right:5px">${esc(ti.label)}</span>${esc(item.id)} · ${esc(item.week)} · ${formatCalDate(item.date)} · ${esc(item.timeMsk)} МСК</div>
-        <div class="modal-title">${esc(item.title)}</div>
-        <div class="modal-sub">${esc(item.pillar)} · ${esc(item.format)}${item.durationSec ? ' · ' + esc(item.durationSec) + ' с' : ''}</div>
-      </div>
-      <button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">${ic('x')}</button>
-    </div>
-    <div class="drawer-body">
-      <div class="drawer-section">
-        <div class="drawer-row">
-          <div><label class="drawer-field-label" for="drawer-cal-stage">Статус</label><select class="drawer-select" id="drawer-cal-stage" data-drawer-cal-stage="${attr(item.id)}">${stageOpts}</select></div>
-          <div><label class="drawer-field-label" for="drawer-cal-url">Ссылка на публикацию (если уже вышла)</label><input class="drawer-input" id="drawer-cal-url" type="url" placeholder="https://…" value="${attr(cs.url)}" data-cal-id="${attr(item.id)}" style="height:36px"></div>
+  const urlVal = ov.url !== undefined ? ov.url : (item.url || ''); const noteVal = ov.note !== undefined ? ov.note : (item.notes || '');
+  const html = `<div class="drawer-backdrop"><aside class="drawer" role="dialog" aria-modal="true" aria-label="Редактор публикации">
+    <form class="drawer-form" data-form="calendar-editor" data-cal-id="${attr(item.id)}">
+      <div class="drawer-head">
+        <div class="modal-head-main">
+          <div class="modal-eyebrow"><span class="type-badge ${typeInfo(item.type).cls}" style="margin-right:5px">${typeInfo(item.type).label}</span>${esc(item.id)} · ${esc(item.week)} · ${esc(item.date)}</div>
+          <div class="modal-title">Редактор публикации</div>
+          <div class="modal-sub">Меняй дату, статус, площадки, подпись и сценарий. Неделя пересчитается от даты; публикация на сегодня появится в «Фокусе».</div>
         </div>
+        <button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">${ic('x')}</button>
       </div>
-      <div class="drawer-section">
-        <div class="detail-grid">
-          <div class="detail-item"><div class="detail-label">Площадки</div><div class="detail-value" style="display:flex;gap:4px;flex-wrap:wrap">${platforms || '—'}</div></div>
-          <div class="detail-item"><div class="detail-label">Источник</div><div class="detail-value">${esc(item.source || '—')}</div></div>
-          <div class="detail-item" style="grid-column:1/-1"><div class="detail-label">CTA</div><div class="detail-value">${esc(item.cta || '—')}</div></div>
+      <div class="drawer-body">
+        <div class="form-grid">
+          <div class="form-field form-wide"><label class="form-label">Название <span class="req">*</span></label><input class="form-input" name="title" type="text" value="${attr(item.title)}" required autocomplete="off"></div>
+          <div class="form-field"><label class="form-label">Плановая дата</label><input class="form-input" name="date" type="date" value="${attr(item.date)}" required></div>
+          <div class="form-field"><label class="form-label">Время (МСК)</label><input class="form-input" name="timeMsk" type="time" value="${attr(item.timeMsk || '')}"></div>
+          <div class="form-field"><label class="form-label">Тип</label><select class="form-select" name="type">${types.map(t => '<option value="' + attr(t) + '"' + (t === item.type ? ' selected' : '') + '>' + esc(typeInfo(t).label) + ' · ' + esc(t) + '</option>').join('')}</select></div>
+          <div class="form-field"><label class="form-label">Статус</label><select class="form-select" name="stage">${stageList.map(k => '<option value="' + k + '"' + (cs.stage === k ? ' selected' : '') + '>' + esc((STAGES[k] || { label: k }).label) + '</option>').join('')}</select></div>
+          <div class="form-field"><label class="form-label">Столп / рубрика</label><input class="form-input" name="pillar" type="text" value="${attr(item.pillar || '')}" list="pillar-list" placeholder="A Правила / D Студия…"><datalist id="pillar-list">${pillars.map(p => '<option value="' + attr(p) + '">').join('')}</datalist></div>
+          <div class="form-field"><label class="form-label">Формат</label><input class="form-input" name="format" type="text" value="${attr(item.format || '')}" placeholder="Reels 9:16, карусель 4:5…"></div>
+          <div class="form-field"><label class="form-label">Длительность, с</label><input class="form-input" name="durationSec" type="number" min="0" step="1" value="${attr(item.durationSec || '')}" placeholder="24"></div>
+          <div class="form-field"><label class="form-label">Площадки</label><input class="form-input" name="platforms" type="text" value="${attr(item.platforms.join(', '))}" placeholder="Instagram Reels, VK Клипы, YouTube Shorts"><div class="form-hint">Через запятую.</div></div>
+          <div class="form-field"><label class="form-label">Ссылка на публикацию</label><input class="form-input" name="url" type="url" value="${attr(urlVal)}" placeholder="https://… (если уже вышла)"></div>
+          <div class="form-field form-wide"><label class="form-label">Источник / визуал</label><input class="form-input" name="source" type="text" value="${attr(item.source || '')}" placeholder="SCREEN 03; FILM 135.8–142.6; posts.md…"></div>
+          <div class="form-field form-wide"><label class="form-label">CTA</label><textarea class="form-textarea" name="cta" rows="2">${esc(item.cta || '')}</textarea></div>
+          <div class="form-field form-wide"><label class="form-label">Моя заметка к публикации</label><textarea class="form-textarea" name="notes" rows="2" placeholder="Что учесть, что поправить, кто ответил…">${esc(noteVal)}</textarea></div>
+          <div class="form-field form-wide"><label class="form-label">Готовая подпись</label><textarea class="form-textarea" name="caption" rows="4" placeholder="Текст подписи для копирования">${esc(item.caption || '')}</textarea></div>
+          <div class="form-field form-wide"><label class="form-label">Сценарий / текст публикации</label><textarea class="form-textarea form-textarea-lg" name="body" rows="12" placeholder="Полный сценарий, раскадровка, текст поста…">${esc(item.body || '')}</textarea></div>
         </div>
-        <div style="margin-top:8px"><label class="drawer-field-label" for="drawer-cal-note">Моя заметка к публикации</label><textarea class="drawer-textarea" id="drawer-cal-note" data-cal-id="${attr(item.id)}" placeholder="Что учесть, что поправить, кто ответил…">${esc(cs.note)}</textarea></div>
+        ${doc ? '<div class="form-meta">Исходник: <a href="' + attr(doc.githubUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(doc.title) + '</a> · ' + esc(item.contentDoc) + '</div>' : ''}
       </div>
-      ${item.caption && !item.id.startsWith('S') ? '<div class="drawer-section"><div class="drawer-section-title"><h4>Готовая подпись</h4><div class="caption-actions"><button class="btn btn-soft btn-xs" type="button" data-copy="' + attr(copyCaption) + '" data-copy-msg="Подпись скопирована">' + ic('copy') + ' Копировать подпись</button></div></div><div class="caption-card"><div class="caption-text">' + esc(copyCaption) + '</div></div></div>' : ''}
-      <div class="drawer-section">
-        <div class="drawer-section-title"><h4>${item.id.startsWith('S') ? 'Текст и раскадровка' : 'Сценарий и детали'}</h4><div class="caption-actions"><button class="btn btn-ghost btn-xs" type="button" data-copy="${attr(item.body || '')}" data-copy-msg="Текст скопирован">${ic('copy')} Копировать всё</button>${doc ? '<a class="btn btn-ghost btn-xs" href="' + attr(doc.githubUrl) + '" target="_blank" rel="noopener noreferrer">' + ic('external') + ' Исходник</a>' : ''}</div></div>
-        <div class="md-render">${item.body ? mdToHtml(item.body) : '<p class="muted">Текст не найден.</p>'}</div>
+      <div class="drawer-foot drawer-foot-split">
+        <div class="drawer-foot-left"><button class="btn btn-danger btn-sm" type="button" data-action="delete-calendar" data-id="${attr(item.id)}">${ic('trash')} Удалить</button><button class="btn btn-ghost btn-sm" type="button" data-action="duplicate-calendar" data-id="${attr(item.id)}">${ic('copy')} Дублировать</button></div>
+        <div class="drawer-foot-right"><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Отмена</button><button class="btn btn-primary btn-sm" type="submit">${ic('check')} Сохранить</button></div>
       </div>
-      ${item.notes ? '<div class="drawer-section"><div class="detail-item"><div class="detail-label">Примечание из плана</div><div class="detail-value">' + esc(item.notes) + '</div></div></div>' : ''}
-    </div>
-    <div class="drawer-foot"><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="close-modal">${ic('check')} Готово</button></div>
+    </form>
   </aside></div>`;
   $('#modal-root').innerHTML = html; updateBodyLock();
 }
+const COLLECTION_FORMS = {
+  channels: { kind: 'channels', eyebrow: 'КАНАЛЫ', singular: 'канал', title: 'Редактировать канал', fields: [
+    { name: 'name', label: 'Название', type: 'text', required: true, wide: true },
+    { name: 'handle', label: 'Ник / подпись', type: 'text' },
+    { name: 'url', label: 'Ссылка', type: 'url', required: true, wide: true },
+    { name: 'icon', label: 'Иконка', type: 'select', options: [['instagram', 'Instagram'], ['youtube', 'YouTube'], ['telegram', 'Telegram'], ['vk', 'VK'], ['store', 'RuStore'], ['globe', 'Сайт / глобус'], ['link', 'Ссылка'], ['video', 'Видео'], ['note', 'Заметка']] },
+    { name: 'accent', label: 'Цвет', type: 'color' },
+    { name: 'metric', label: 'Главная метрика', type: 'text', placeholder: '7 загрузок' },
+    { name: 'sub', label: 'Подпись метрики', type: 'text' },
+    { name: 'note', label: 'Заметка', type: 'textarea', rows: 2, wide: true },
+    { name: 'extraLabel', label: 'Доп. кнопка (текст)', type: 'text', placeholder: 'Ссылка для шапки' },
+    { name: 'extraUrl', label: 'Доп. ссылка', type: 'url', wide: true }
+  ], defaults: { icon: 'globe', accent: '#8ab4ff', handle: '', metric: '', sub: '', note: '', extraLabel: '', extraUrl: '' } },
+  published: { kind: 'published', eyebrow: 'ЖУРНАЛ ПУБЛИКАЦИЙ', singular: 'публикацию', title: 'Редактировать запись', fields: [
+    { name: 'platform', label: 'Площадка', type: 'select', options: [['Instagram', 'Instagram'], ['YouTube', 'YouTube'], ['VK', 'VK'], ['Telegram', 'Telegram'], ['RuStore', 'RuStore'], ['Другое', 'Другое']] },
+    { name: 'status', label: 'Состояние', type: 'select', options: [['ok', 'Опубликовано'], ['warn', 'Есть замечание']] },
+    { name: 'title', label: 'Название', type: 'text', required: true, wide: true },
+    { name: 'url', label: 'Ссылка', type: 'url', required: true, wide: true },
+    { name: 'note', label: 'Заметка', type: 'textarea', rows: 2, wide: true }
+  ], defaults: { platform: 'Instagram', status: 'ok', title: '', url: '', note: '' } },
+  prWave: { kind: 'prWave', eyebrow: 'PR · ПЕРВАЯ ВОЛНА', singular: 'касание', title: 'Редактировать PR-касание', fields: [
+    { name: 'id', label: 'ID', type: 'text', placeholder: 'M-06 (авто, если пусто)' },
+    { name: 'name', label: 'Кому / название', type: 'text', required: true },
+    { name: 'status', label: 'Статус', type: 'select', options: [['not_sent', 'Не отправлено'], ['awaiting', 'Ждём ответ'], ['replied', 'Ответили'], ['declined', 'Отказ'], ['blocked', 'Недоступно']] },
+    { name: 'sentAt', label: 'Когда отправлено', type: 'text' },
+    { name: 'channel', label: 'Канал', type: 'text' },
+    { name: 'contact', label: 'Контакт / ссылка', type: 'text' },
+    { name: 'target', label: 'Цель / описание', type: 'text', wide: true },
+    { name: 'note', label: 'Заметка', type: 'textarea', rows: 3, wide: true },
+    { name: 'reply', label: 'Ответ / итог', type: 'textarea', rows: 2, wide: true }
+  ], defaults: { id: '', name: '', target: '', channel: '', contact: '', sentAt: '', status: 'awaiting', note: '', reply: '' } },
+  prDirectory: { kind: 'prDirectory', eyebrow: 'PR-КАТАЛОГ', singular: 'площадку', title: 'Редактировать площадку', fields: [
+    { name: 'id', label: 'ID', type: 'text', placeholder: 'P27 (авто, если пусто)' },
+    { name: 'priority', label: 'Приоритет', type: 'select', options: [['A', 'A — высокий'], ['B', 'B — средний'], ['C', 'C — низкий'], ['D', 'D — минимальный']] },
+    { name: 'name', label: 'Название', type: 'text', required: true, wide: true },
+    { name: 'type', label: 'Тип площадки', type: 'text', placeholder: 'Статья / блог, Форум, VK-сообщество…' },
+    { name: 'url', label: 'Ссылка', type: 'url', required: true, wide: true },
+    { name: 'audience', label: 'Аудитория', type: 'text', wide: true },
+    { name: 'free', label: 'Условия / бесплатность', type: 'text', wide: true },
+    { name: 'contact', label: 'Контакт', type: 'text', wide: true },
+    { name: 'note', label: 'Правила и заметки', type: 'textarea', rows: 3, wide: true }
+  ], defaults: { id: '', type: 'Статья / блог', name: '', url: '', priority: 'B', audience: '', free: '', contact: '', note: '' } },
+  prArticles: { kind: 'prArticles', eyebrow: 'МАТЕРИАЛЫ И СТАТУСЫ', singular: 'материал', title: 'Редактировать материал', fields: [
+    { name: 'title', label: 'Название', type: 'text', required: true, wide: true },
+    { name: 'status', label: 'Статус', type: 'select', options: [['not_published', 'Не опубликовано'], ['draft', 'Черновик / статусы'], ['published', 'Опубликовано']] },
+    { name: 'path', label: 'Путь к файлу', type: 'text', wide: true, placeholder: '05_PR/…md' },
+    { name: 'note', label: 'Заметка', type: 'textarea', rows: 2, wide: true }
+  ], defaults: { title: '', path: '', status: 'draft', note: '' } },
+  filmParts: { kind: 'filmParts', eyebrow: 'ФИЛЬМ · ЧАСТИ', singular: 'часть фильма', title: 'Редактировать часть фильма', fields: [
+    { name: 'title', label: 'Название части', type: 'text', required: true, wide: true },
+    { name: 'duration', label: 'Длительность (текст)', type: 'text', placeholder: '56,1 с' },
+    { name: 'poster', label: 'Постер (путь)', type: 'text', placeholder: 'assets/…jpg — можно оставить пустым' },
+    { name: 'verticalPath', label: 'Файл · вертикаль', type: 'text', wide: true },
+    { name: 'horizontalPath', label: 'Файл · горизонталь', type: 'text', wide: true },
+    { name: 'shortCaption', label: 'Короткая подпись', type: 'textarea', rows: 4, wide: true },
+    { name: 'longCaption', label: 'Длинное описание · UTM', type: 'textarea', rows: 6, wide: true }
+  ], defaults: { title: '', duration: '—', poster: '', verticalPath: '', horizontalPath: '', shortCaption: '', longCaption: '' } }
+};
+function nextCollectionId(kind, list) {
+  if (kind === 'channels') return 'ch-' + Date.now();
+  if (kind === 'published') return 'pub-' + Date.now();
+  if (kind === 'prArticles') return 'art-' + Date.now();
+  if (kind === 'prWave') { let n = 1; list.forEach(x => { const m = /^M-(\d+)/.exec(x.id || ''); if (m) n = Math.max(n, Number(m[1]) + 1); }); return 'M-' + pad2(n); }
+  if (kind === 'prDirectory') { let n = 1; list.forEach(x => { const m = /^P(\d+)/.exec(x.id || ''); if (m) n = Math.max(n, Number(m[1]) + 1); }); return 'P' + pad2(n); }
+  if (kind === 'filmParts') return 'film-' + Date.now();
+  return kind + '-' + Date.now();
+}
+function openCollectionForm(kind, id) {
+  const cfg = COLLECTION_FORMS[kind]; if (!cfg) return; const list = getColl(kind); const item = id ? list.find(x => x.id === id) : null; if (id && !item) return;
+  if (!item && kind === 'channels') { /* no-op */ }
+  const values = Object.assign({}, cfg.defaults || {}, item || {});
+  if (kind === 'prWave' && item) { const ps = prState(item); values.status = ps.status; values.reply = ps.reply; }
+  const fields = cfg.fields.map(f => {
+    if (f.name === 'id' && item) return formFieldHtml(Object.assign({}, f, { readonly: true }), values, true);
+    return formFieldHtml(f, values, !!item);
+  }).join('');
+  const html = `<div class="modal-backdrop"><div class="modal form-modal" role="dialog" aria-modal="true" aria-label="${attr(cfg.title)}">
+    <form data-form="collection-form" data-kind="${attr(kind)}" data-orig-id="${attr(item ? item.id : '')}">
+      <div class="modal-head"><div class="modal-head-main"><div class="modal-eyebrow">${esc(cfg.eyebrow)}</div><div class="modal-title">${esc(item ? cfg.title : 'Новый ' + cfg.singular)}</div><div class="modal-sub">${item ? 'Изменения сохраняются в этом браузере.' : 'Заполни поля и сохрани — карточка появится в разделе.'}</div></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">${ic('x')}</button></div>
+      <div class="modal-body"><div class="form-grid">${fields}</div></div>
+      <div class="modal-actions form-actions">
+        ${item ? '<button class="btn btn-danger btn-sm" type="button" data-action="delete-collection" data-kind="' + attr(kind) + '" data-id="' + attr(item.id) + '">' + ic('trash') + ' Удалить</button>' : ''}
+        <span style="flex:1"></span><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Отмена</button><button class="btn btn-primary btn-sm" type="submit">${ic('check')} Сохранить</button>
+      </div>
+    </form>
+  </div></div>`;
+  $('#modal-root').innerHTML = html; updateBodyLock();
+  setTimeout(() => { const el = $('#modal-root input:not([disabled]), #modal-root textarea'); if (el) el.focus(); }, 60);
+}
 function openFilmModal(id) {
-  const part = data.filmParts.find(x => x.id === id); if (!part) return;
+  const part = getFilmParts().find(x => x.id === id); if (!part) return;
   activeFilmId = id;
   const fs = filmState(part);
   const captionCard = (label, text) => text ? `<div class="caption-card"><div class="caption-card-head"><strong>${label}</strong><div class="caption-actions"><button class="btn btn-soft btn-xs" type="button" data-copy="${attr(text)}" data-copy-msg="Текст скопирован">${ic('copy')} Копировать</button></div></div><div class="caption-text">${esc(text)}</div></div>` : '';
   const pathLine = (label, value) => `<div class="media-item" style="padding:8px 9px"><span class="media-badge">${label}</span><div class="media-item-main"><div class="media-path-row" style="margin-top:0"><span class="media-path" style="color:var(--text-2)">${esc(value)}</span><button class="media-copy" type="button" data-copy="${attr(value)}" data-copy-msg="Путь скопирован — вставь в Проводник">${ic('copy')} Копировать путь</button></div></div></div>`;
-  const plats = FILM_PLATFORMS.map(p => '<span class="pill ' + (fs[p.id] ? 'pill-green' : 'pill') + '">' + (fs[p.id] ? ic('check') + ' ' : '') + p.label + '</span>').join('');
+  const plats = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (fs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="' + attr(part.id) + '" data-platform="' + p.id + '" title="Отметить публикацию: ' + p.label + '"><span class="check">' + (fs[p.id] ? ic('check') : '') + '</span>' + esc(p.label) + '</button>').join('');
   const html = `<div class="drawer-backdrop" data-close-backdrop><aside class="drawer" role="dialog" aria-modal="true" aria-label="Материалы части ${part.n}">
     <div class="drawer-head">
       <div class="modal-head-main">
-        <div class="modal-eyebrow">ФИЛЬМ «ИСТОРИЯ ОДНОГО ЗАБЕГА» · ЧАСТЬ ${part.n} / 4</div>
+        <div class="modal-eyebrow">ФИЛЬМ «ИСТОРИЯ ОДНОГО ЗАБЕГА» · ЧАСТЬ ${part.n} / ${getFilmParts().length}</div>
         <div class="modal-title">${esc(part.title)}</div>
         <div class="modal-sub">${esc(part.duration)} · 1080×1920 / 1920×1080 · <span class="pill pill-green">Готово</span></div>
       </div>
@@ -1122,7 +1816,7 @@ function openFilmModal(id) {
         <div class="detail-item"><div class="detail-label">Важно</div><div class="detail-value">В описаниях фильма писать «анимационный фильм», а не «реальный геймплей». Реальный геймплей — отдельный ролик 33 секунды. Не обещать установки, обзоры и фичеринг; бюджет 0 ₽.</div></div>
       </div>
     </div>
-    <div class="drawer-foot"><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="close-modal">${ic('check')} Готово</button></div>
+    <div class="drawer-foot"><button class="btn btn-ghost btn-sm" type="button" data-action="edit-collection" data-kind="filmParts" data-id="${attr(part.id)}">${ic('edit')} Редактировать часть</button><span style="flex:1"></span><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="close-modal">${ic('check')} Готово</button></div>
   </aside></div>`;
   $('#modal-root').innerHTML = html; updateBodyLock();
 }
@@ -1133,15 +1827,16 @@ function closeSearchInternal() {
 }
 function buildSearchIndex() {
   const items = [];
-  data.calendar.forEach(x => items.push({ group: 'Контент-план', icon: 'send', title: x.id + ' · ' + x.title, sub: formatCalDate(x.date) + ' · ' + x.timeMsk + ' МСК · ' + x.type + ' · ' + (STAGES[calState(x).stage] || STAGES.planned).label, hay: [x.id, x.title, x.body, x.caption, x.notes, x.source, x.cta, x.pillar, x.platforms.join(' ')].join(' '), go: { view: 'publications', kind: 'calendar', id: x.id } }));
+  getItems().forEach(it => items.push({ group: 'Доски · ' + BOARD_DEFS[boardOfType(it.type)].title, icon: 'columns', title: typeLabel(it.type) + ' · ' + it.title, sub: statusInfo(it.type, it.status).label + ((it.dueDate || it.date) ? ' · ' + formatCalDate(it.dueDate || it.date) : '') + (it.note ? ' · ' + it.note.replace(/\s+/g, ' ').slice(0, 70) : ''), hay: [it.title, it.note, it.status, typeLabel(it.type), (it.tags || []).join(' ')].join(' '), go: { view: 'boards', kind: 'item', id: it.id, board: boardOfType(it.type) } }));
+  allCalendar().forEach(x => items.push({ group: 'Контент-план', icon: 'send', title: x.id + ' · ' + x.title, sub: formatCalDate(x.date) + ' · ' + x.timeMsk + ' МСК · ' + x.type + ' · ' + (STAGES[calState(x).stage] || STAGES.planned).label, hay: [x.id, x.title, x.body, x.caption, x.notes, x.source, x.cta, x.pillar, x.platforms.join(' ')].join(' '), go: { view: 'publications', kind: 'calendar', id: x.id } }));
   getChecklists().forEach(l => l.items.forEach(it => items.push({ group: 'Чек-листы', icon: 'checks', title: it.text, sub: l.title + ' · ' + (isChecked(it) ? 'выполнено' : 'не выполнено'), hay: [it.text, l.title].join(' '), go: { view: 'checklists', kind: 'checklist', checklistId: l.id, itemId: it.id } })));
   getNotes().forEach(n => items.push({ group: 'Заметки', icon: 'note', title: n.title || 'Без названия', sub: (n.body || '').replace(/\s+/g, ' ').slice(0, 110), hay: [n.title, n.body, (n.tags || []).join(' ')].join(' '), go: { view: 'notes', kind: 'note', id: n.id } }));
-  data.filmParts.forEach(p => items.push({ group: 'Фильм', icon: 'film', title: 'Часть ' + p.n + ' · ' + p.title, sub: p.duration + ' · подписи и файлы', hay: [p.title, p.shortCaption, p.longCaption, p.verticalPath, p.horizontalPath, 'часть ' + p.n].join(' '), go: { view: 'publications', kind: 'film', id: p.id } }));
+  getFilmParts().forEach(p => items.push({ group: 'Фильм', icon: 'film', title: 'Часть ' + p.n + ' · ' + p.title, sub: p.duration + ' · подписи и файлы', hay: [p.title, p.shortCaption, p.longCaption, p.verticalPath, p.horizontalPath, 'часть ' + p.n].join(' '), go: { view: 'publications', kind: 'film', id: p.id } }));
   data.media.groups.forEach(g => g.items.forEach(it => items.push({ group: 'Медиатека', icon: 'video', title: it.label, sub: g.title + ' · ' + it.meta, hay: [it.label, it.note, it.meta, it.path, g.title].join(' '), go: { view: 'media', kind: 'media' } })));
-  data.channels.forEach(c => items.push({ group: 'Каналы', icon: 'globe', title: c.name + ' · ' + c.handle, sub: c.metric + ' · ' + c.url, hay: [c.name, c.handle, c.note, c.url, c.metric].join(' '), go: { view: 'channels', kind: 'channel' } }));
-  data.published.forEach(p => items.push({ group: 'Опубликовано', icon: 'external', title: p.title, sub: p.platform + ' · ' + p.url, hay: [p.platform, p.title, p.note, p.url].join(' '), go: { view: 'channels', kind: 'channel' } }));
-  data.prWave.forEach(p => items.push({ group: 'PR · первая волна', icon: 'send', title: p.id + ' · ' + p.name, sub: p.channel + (p.sentAt ? ' · отправлено ' + p.sentAt : ''), hay: [p.id, p.name, p.target, p.channel, p.note, p.contact].join(' '), go: { view: 'channels', kind: 'channel' } }));
-  data.prDirectory.forEach(d => items.push({ group: 'PR-каталог', icon: 'globe', title: d.id + ' · ' + d.name, sub: d.type + ' · приоритет ' + d.priority + ' · ' + d.url, hay: [d.id, d.name, d.type, d.audience, d.note, d.contact, d.url].join(' '), go: { view: 'channels', kind: 'channel' } }));
+  getColl('channels').forEach(c => items.push({ group: 'Каналы', icon: 'globe', title: c.name + ' · ' + c.handle, sub: c.metric + ' · ' + c.url, hay: [c.name, c.handle, c.note, c.url, c.metric].join(' '), go: { view: 'channels', kind: 'channel' } }));
+  getColl('published').forEach(p => items.push({ group: 'Опубликовано', icon: 'external', title: p.title, sub: p.platform + ' · ' + p.url, hay: [p.platform, p.title, p.note, p.url].join(' '), go: { view: 'channels', kind: 'channel' } }));
+  getColl('prWave').forEach(p => items.push({ group: 'PR · первая волна', icon: 'send', title: p.id + ' · ' + p.name, sub: p.channel + (p.sentAt ? ' · отправлено ' + p.sentAt : ''), hay: [p.id, p.name, p.target, p.channel, p.note, p.contact].join(' '), go: { view: 'channels', kind: 'channel' } }));
+  getColl('prDirectory').forEach(d => items.push({ group: 'PR-каталог', icon: 'globe', title: d.id + ' · ' + d.name, sub: d.type + ' · приоритет ' + d.priority + ' · ' + d.url, hay: [d.id, d.name, d.type, d.audience, d.note, d.contact, d.url].join(' '), go: { view: 'channels', kind: 'channel' } }));
   data.docs.forEach(d => items.push({ group: 'Документы', icon: 'file', title: d.title, sub: d.path, hay: [d.title, d.desc, d.path, d.folder].join(' '), go: { view: 'docs', kind: 'doc', id: d.id, title: d.title } }));
   return items;
 }
@@ -1163,7 +1858,7 @@ function searchAll(q) {
 function searchResultsHtml(q) {
   if (!q) {
     ui.searchResults = []; ui.searchIndex = 0;
-    const shortcuts = [['publications', 'send', 'Публикации и контент-план'], ['media', 'video', 'Медиатека и пути к файлам'], ['checklists', 'checks', 'Чек-листы'], ['channels', 'globe', 'Каналы, PR и журнал публикаций'], ['docs', 'file', 'Документы и отчёты'], ['notes', 'note', 'Заметки']];
+    const shortcuts = [['boards', 'columns', 'Доски: задачи, планы, события'], ['publications', 'send', 'Публикации и контент-план'], ['media', 'video', 'Медиатека и пути к файлам'], ['checklists', 'checks', 'Чек-листы'], ['channels', 'globe', 'Каналы, PR и журнал публикаций'], ['docs', 'file', 'Документы и отчёты'], ['notes', 'note', 'Заметки']];
     return '<div class="search-empty" style="padding-bottom:12px">Начни вводить название, ID (например, R01), тему или слово из заметки.<div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:14px">' + shortcuts.map(s => '<button class="btn btn-ghost btn-sm" type="button" data-search-shortcut="' + s[0] + '">' + ic(s[1]) + ' ' + esc(s[2]) + '</button>').join('') + '</div></div>';
   }
   const results = searchAll(q);
@@ -1183,14 +1878,15 @@ function updateSearchHighlight() {
 function openSearch() {
   if (!data) return;
   closeModalInternal();
-  const html = `<div class="search-overlay"><div class="search-box" role="dialog" aria-modal="true" aria-label="Глобальный поиск"><div class="search-input-wrap">${ic('search')}<input class="search-input" id="global-search" type="text" placeholder="Публикации, чек-листы, заметки, файлы, PR, документы…" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div><div class="search-results" id="search-results">${searchResultsHtml('')}</div><div class="search-foot"><span><kbd>↑</kbd> <kbd>↓</kbd> выбрать</span><span><kbd>Enter</kbd> открыть</span><span><kbd>Esc</kbd> закрыть</span></div></div></div>`;
+  const html = `<div class="search-overlay"><div class="search-box" role="dialog" aria-modal="true" aria-label="Глобальный поиск"><div class="search-input-wrap">${ic('search')}<input class="search-input" id="global-search" type="text" placeholder="Задачи, планы, события, публикации, чек-листы, заметки, файлы, PR…" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div><div class="search-results" id="search-results">${searchResultsHtml('')}</div><div class="search-foot"><span><kbd>↑</kbd> <kbd>↓</kbd> выбрать</span><span><kbd>Enter</kbd> открыть</span><span><kbd>Esc</kbd> закрыть</span></div></div></div>`;
   $('#search-root').innerHTML = html; updateBodyLock();
   setTimeout(() => { const inp = $('#global-search'); if (inp) inp.focus(); }, 30);
 }
 function chooseSearchResult(index) {
   const r = ui.searchResults && ui.searchResults[index]; if (!r) return;
   const go = r.go; closeSearchInternal();
-  if (go.kind === 'calendar') { navigateToThen('publications', () => openCalendarModal(go.id)); }
+  if (go.kind === 'item') { ui.boards.current = go.board || 'tasks'; if (currentView === 'boards') { rerender(true); openItemModal(go.id); } else navigateToThen('boards', () => openItemModal(go.id)); }
+  else if (go.kind === 'calendar') { navigateToThen('publications', () => openCalendarModal(go.id)); }
   else if (go.kind === 'film') { navigateToThen('publications', () => openFilmModal(go.id)); }
   else if (go.kind === 'checklist') { ui.checklistId = go.checklistId; navigateToThen('checklists', () => { setTimeout(() => { const els = $$('.check-item'); const el = els.find(x => { const inp = x.querySelector('input[data-check-id]'); return inp && inp.dataset.checkId === go.itemId; }); if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.style.background = 'rgba(255,139,45,.12)'; setTimeout(() => { el.style.background = ''; }, 2200); } }, 80); }); }
   else if (go.kind === 'note') { ui.notes.selectedId = go.id; ui.notes.search = ''; ui.notes.justCreated = false; navigateToThen('notes', () => {}); }
@@ -1206,32 +1902,28 @@ function navigateToThen(view, fn) {
 
 /* ---------- actions / events ---------- */
 function rerenderWithFocus(sel) {
-  const y = window.scrollY;
-  renderView();
+  const y = window.scrollY; renderView();
   const el = $(sel);
   if (el) { el.focus(); try { const n = el.value.length; el.setSelectionRange(n, n); } catch (e) {} }
   requestAnimationFrame(() => window.scrollTo(0, y));
 }
-function addChecklistItem(listId, text) {
+function addChecklistItem(listId, text, dueDate) {
   const list = getChecklists().find(l => l.id === listId); if (!list) return;
-  const now = Date.now();
+  const now = Date.now(); const due = dueDate || '';
   if (list.custom) {
     const cl = (state.customLists || []).find(l => l.id === listId); if (!cl) return;
-    cl.items.push({ id: 'custom:' + now, text, done: false });
+    cl.items.push({ id: 'custom:' + now, text, dueDate: due, done: false });
   } else {
     if (!state.extraItems) state.extraItems = {};
     if (!state.extraItems[listId]) state.extraItems[listId] = [];
-    state.extraItems[listId].push({ id: 'extra:' + now, text, group: 'Добавлено вручную', done: false });
+    state.extraItems[listId].push({ id: 'extra:' + now, text, dueDate: due, group: 'Добавлено вручную', done: false });
   }
   saveState(); searchIndexCache = null;
 }
 function removeChecklistItem(listId, itemId) {
-  if (/^extra:/.test(itemId)) {
-    if (state.extraItems && state.extraItems[listId]) state.extraItems[listId] = state.extraItems[listId].filter(x => x.id !== itemId);
-  } else if (/^custom:/.test(itemId)) {
-    const cl = (state.customLists || []).find(l => l.id === listId); if (cl) cl.items = cl.items.filter(x => x.id !== itemId);
-  }
-  delete state.checks[itemId]; saveState(); rerender(true); toast('Пункт убран');
+  deleteChecklistItemById(itemId); searchIndexCache = null;
+  logActivity('Удалён пункт чек-листа', 'delete'); saveState();
+  rerender(true); toast('Пункт удалён');
 }
 function resetChecklist(listId) {
   const list = getChecklists().find(l => l.id === listId); if (!list) return;
@@ -1240,7 +1932,7 @@ function resetChecklist(listId) {
   saveState(); rerender(true); toast('Отметки сброшены');
 }
 function exportBackup() {
-  const payload = { app: 'zgames-workdesk', version: 1, exportedAt: new Date().toISOString(), overlay: state };
+  const payload = { app: 'zgames-workdesk', version: 2, exportedAt: new Date().toISOString(), overlay: state };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const a = document.createElement('a'); const url = URL.createObjectURL(blob);
   a.href = url; a.download = 'zgames-workdesk-backup-' + todayKey() + '.json';
@@ -1249,78 +1941,205 @@ function exportBackup() {
 }
 async function importBackupFile(file) {
   try {
-    const text = await file.text();
-    const parsed = JSON.parse(text);
-    const imported = parsed.overlay || parsed.state || parsed;
-    if (!imported || typeof imported !== 'object' || (!('checks' in imported) && !('notes' in imported) && !('calendar' in imported))) throw new Error('bad backup');
-    if (!window.confirm('Заменить локальные изменения данными из резервной копии? Текущие отметки и заметки будут перезаписаны.')) return;
+    const text = await file.text(); const parsed = JSON.parse(text); const imported = parsed.overlay || parsed.state || parsed;
+    if (!imported || typeof imported !== 'object' || (!('checks' in imported) && !('notes' in imported) && !('calendar' in imported) && !('itemOverrides' in imported) && !('customItems' in imported) && !('settings' in imported))) throw new Error('bad backup');
+    if (!window.confirm('Заменить локальные изменения данными из резервной копии? Текущие отметки, заметки, доски и настройки будут перезаписаны.')) return;
     state = Object.assign(blankState(), imported);
-    if (!state.checks) state.checks = {}; if (!state.calendar) state.calendar = {}; if (!state.film) state.film = {}; if (!state.pr) state.pr = {}; if (!state.extraItems) state.extraItems = {}; if (!Array.isArray(state.customLists)) state.customLists = [];
-    applyTheme(state.theme || 'dark'); saveState(); searchIndexCache = null; renderView();
-    toast('Данные из копии загружены');
+    state.settings = Object.assign(blankState().settings, imported.settings || {});
+    ['checks', 'calendar', 'film', 'pr', 'itemOverrides', 'customItems', 'deletedItems', 'deletedCalendar', 'calendarCustom', 'checklistMeta', 'checkEdits', 'checkDeleted', 'deletedLists', 'collections', 'filmMeta'].forEach(k => { if (!state[k] || typeof state[k] !== 'object' || Array.isArray(state[k]) && k !== 'customItems' && k !== 'calendarCustom') state[k] = blankState()[k] || state[k]; });
+    if (!Array.isArray(state.customItems)) state.customItems = []; if (!Array.isArray(state.calendarCustom)) state.calendarCustom = []; if (!Array.isArray(state.customLists)) state.customLists = []; if (!Array.isArray(state.activity)) state.activity = [];
+    applyTheme(state.theme || 'dark'); saveState(); searchIndexCache = null; renderView(); toast('Данные из копии загружены');
   } catch (e) { toast('Не получилось импортировать: файл повреждён или это не резервная копия', 'error'); }
 }
 function resetLocal() {
-  if (!window.confirm('Сбросить ВСЕ локальные изменения: отметки, статусы, заметки, PR и фильм? Действие нельзя отменить.')) return;
+  if (!window.confirm('Сбросить ВСЕ локальные изменения: доски, задачи, планы, события, отметки, статусы, заметки, чек-листы, PR и фильм? Действие нельзя отменить.')) return;
   try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
-  state = blankState(); state.theme = document.documentElement.getAttribute('data-theme') || 'dark'; applyTheme(state.theme); saveState(); searchIndexCache = null; renderView(); toast('Локальные изменения сброшены');
+  const theme = document.documentElement.getAttribute('data-theme') || 'dark';
+  state = blankState(); state.theme = theme; applyTheme(theme); saveState(); searchIndexCache = null; renderView(); toast('Локальные изменения сброшены');
 }
 function updateTheme(value) { applyTheme(value); saveState(); rerender(true); }
-
 function openNewChecklistModal() {
-  const html = '<div class="modal-backdrop"><div class="modal" style="max-width:460px" role="dialog" aria-modal="true" aria-label="Новый чек-лист"><div class="modal-head"><div class="modal-head-main"><div class="modal-eyebrow">НОВЫЙ СПИСОК</div><div class="modal-title">Новый чек-лист</div><div class="modal-sub">Например: «Монтаж Reels» или «Подготовка к релизу».</div></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">' + ic('x') + '</button></div><div class="modal-body"><form id="new-checklist-form"><label class="drawer-field-label" for="new-checklist-name">Название</label><input class="drawer-input" id="new-checklist-name" type="text" maxlength="80" placeholder="Название чек-листа" autocomplete="off"><div class="modal-actions"><button class="btn btn-primary" type="submit">' + ic('plus') + ' Создать чек-лист</button><button class="btn btn-ghost" type="button" data-action="close-modal">Отмена</button></div></form></div></div></div>';
-  $('#modal-root').innerHTML = html; updateBodyLock();
-  setTimeout(() => { const inp = $('#new-checklist-name'); if (inp) inp.focus(); }, 50);
+  const html = '<div class="modal-backdrop"><div class="modal" style="max-width:460px" role="dialog" aria-modal="true" aria-label="Новый чек-лист"><div class="modal-head"><div class="modal-head-main"><div class="modal-eyebrow">НОВЫЙ СПИСОК</div><div class="modal-title">Новый чек-лист</div><div class="modal-sub">Например: «Монтаж Reels» или «Подготовка к релизу».</div></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">' + ic('x') + '</button></div><div class="modal-body"><form id="new-checklist-form"><label class="form-label" for="new-checklist-name">Название</label><input class="form-input" id="new-checklist-name" type="text" maxlength="80" placeholder="Название чек-листа" autocomplete="off"><div class="modal-actions form-actions"><button class="btn btn-primary" type="submit">' + ic('plus') + ' Создать чек-лист</button><button class="btn btn-ghost" type="button" data-action="close-modal">Отмена</button></div></form></div></div></div>';
+  $('#modal-root').innerHTML = html; updateBodyLock(); setTimeout(() => { const inp = $('#new-checklist-name'); if (inp) inp.focus(); }, 50);
+}
+function saveItemFromForm(form) {
+  const orig = form.dataset.origId || ''; const old = orig ? findItem(orig) : null;
+  const type = form.elements.type.value; const title = (form.elements.title.value || '').trim();
+  if (!title) { toast('Введи название', 'error'); try { form.elements.title.focus(); } catch (e) {} return; }
+  const vals = { title, type, status: form.elements.status.value, date: form.elements.date.value || '', dueDate: form.elements.dueDate.value || '', time: form.elements.time.value || '', priority: form.elements.priority.value || 'medium', recurrence: form.elements.recurrence.value || 'none', tags: (form.elements.tags.value || '').split(',').map(x => x.trim()).filter(Boolean), link: (form.elements.link.value || '').trim(), note: form.elements.note.value || '', pinned: !!form.elements.pinned.checked };
+  if (!statusList(type).some(s => s.id === vals.status)) vals.status = firstStatus(type);
+  if (!old) {
+    const it = createItem(vals); logActivity('Создано: ' + typeLabel(it.type) + ' «' + it.title + '»' + ((it.dueDate || it.date) ? ' · ' + formatCalDate(it.dueDate || it.date) : ''), 'create'); saveState();
+    closeModalInternal(); rerender(true); toast('Создано: ' + typeLabel(it.type) + ' «' + it.title + '»'); return;
+  }
+  const typeChanged = old.type !== type;
+  const patch = Object.assign({}, vals); delete patch.status;
+  if (typeChanged) {
+    patch.status = vals.status; patch.completedAt = isTerminalStatus(type, vals.status) ? (old.completedAt || new Date().toISOString()) : '';
+    updateItem(orig, patch); logActivity('Изменено: «' + vals.title + '»', 'edit'); saveState();
+    closeModalInternal(); rerender(true); toast('Сохранено'); return;
+  }
+  const dateChanged = (old.date || '') !== vals.date || (old.dueDate || '') !== vals.dueDate;
+  updateItem(orig, patch);
+  if (dateChanged) logActivity('Даты: «' + vals.title + '» · ' + ([vals.date ? 'план ' + formatCalDate(vals.date) : '', vals.dueDate ? 'срок ' + formatCalDate(vals.dueDate) : ''].filter(Boolean).join(' · ') || 'без дат'), 'move');
+  if (old.status !== vals.status) {
+    const res = applyStatusChange(orig, vals.status, true);
+    if (res && res.repeatNext) toast('Повтор: «' + vals.title + '» перенесено на ' + formatCalDate(res.repeatNext));
+    else toast('Статус: «' + vals.title + '» → ' + statusInfo(type, vals.status).label);
+  } else {
+    logActivity('Изменено: «' + vals.title + '»', 'edit'); saveState(); toast('Сохранено');
+  }
+  closeModalInternal(); rerender(true);
+}
+function saveCalendarFromForm(form) {
+  const id = form.dataset.calId; const item = allCalendar().find(x => x.id === id); if (!item) return;
+  const title = (form.elements.title.value || '').trim(); if (!title) { toast('Введи название', 'error'); return; }
+  const dateVal = form.elements.date.value || ''; if (!dateVal) { toast('Укажи дату', 'error'); return; }
+  const patch = { title, date: dateVal, timeMsk: form.elements.timeMsk.value || '', type: form.elements.type.value || item.type, pillar: form.elements.pillar.value || '', format: form.elements.format.value || '', durationSec: form.elements.durationSec.value || '', platforms: (form.elements.platforms.value || '').split(',').map(x => x.trim()).filter(Boolean), stage: form.elements.stage.value || 'planned', url: (form.elements.url.value || '').trim(), source: form.elements.source.value || '', cta: form.elements.cta.value || '', notes: form.elements.notes.value || '', caption: form.elements.caption.value || '', body: form.elements.body.value || '', updatedAt: new Date().toISOString() };
+  updateCalendarItem(id, patch);
+  logActivity('Публикация: «' + title + '» · ' + formatCalDate(dateVal) + ' · ' + ((STAGES[patch.stage] || { label: patch.stage }).label), 'edit'); saveState();
+  closeModalInternal(); rerender(true); toast('Публикация сохранена');
+}
+function saveCheckItemFromForm(form) {
+  const listId = form.dataset.listId, itemId = form.dataset.itemId; const text = (form.elements.text.value || '').trim();
+  if (!text) { toast('Введи текст пункта', 'error'); return; }
+  updateChecklistItemFields(itemId, { text, hint: form.elements.hint.value || '', dueDate: form.elements.dueDate.value || '' });
+  logActivity('Изменён пункт чек-листа: «' + trunc(text, 50) + '»', 'edit'); saveState();
+  closeModalInternal(); rerender(true); toast('Пункт сохранён');
+}
+function saveCheckMetaFromForm(form) {
+  const listId = form.dataset.listId; const title = (form.elements.title.value || '').trim(); if (!title) { toast('Введи название', 'error'); return; }
+  updateChecklistMeta(listId, { title, description: form.elements.description.value || '', icon: form.elements.icon.value || 'check' });
+  logActivity('Изменён чек-лист: «' + title + '»', 'edit'); saveState();
+  closeModalInternal(); rerender(true); toast('Чек-лист сохранён');
+}
+function saveCollectionFromForm(form) {
+  const kind = form.dataset.kind; const orig = form.dataset.origId || ''; const cfg = COLLECTION_FORMS[kind]; if (!cfg) return;
+  const list = ensureColl(kind); const existing = orig ? list.find(x => x.id === orig) : null;
+  const values = {};
+  cfg.fields.forEach(f => { const el = form.elements[f.name]; if (!el) return; if (f.type === 'color') values[f.name] = el.value || f.default || '#8ab4ff'; else values[f.name] = String(el.value || '').trim(); });
+  if (!values.name && cfg.fields.some(f => f.name === 'name')) { toast('Заполни название', 'error'); return; }
+  if (!values.name && cfg.fields.some(f => f.name === 'title')) values.name = values.title;
+  if (existing) {
+    const keepId = existing.id; Object.assign(existing, values, { id: keepId });
+    if (kind === 'prWave') { const x = state.pr[existing.id] || {}; x.status = existing.status || 'awaiting'; x.reply = existing.reply || ''; state.pr[existing.id] = x; }
+    logActivity('Изменено: ' + (existing.name || existing.title || existing.id), 'edit'); saveColl(kind); closeModalInternal(); rerender(true); toast('Сохранено'); return;
+  }
+  let id = (values.id || '').trim();
+  if (!id) id = nextCollectionId(kind, list);
+  if (list.some(x => x.id === id)) { toast('ID «' + id + '» уже занят', 'error'); return; }
+  if (kind === 'channels') { if (!values.icon) values.icon = 'globe'; if (!values.accent) values.accent = '#8ab4ff'; }
+  const item = Object.assign({}, values, { id });
+  if (kind === 'filmParts') { item.n = list.reduce((m, x) => Math.max(m, Number(x.n) || 0), 0) + 1; if (!item.duration) item.duration = '—'; }
+  if (kind === 'prArticles' && !item.status) item.status = 'draft';
+  if (kind === 'published' && !item.status) item.status = 'ok';
+  if (kind === 'prDirectory' && !item.priority) item.priority = 'B';
+  list.push(item);
+  if (kind === 'prWave') { if (!state.pr) state.pr = {}; state.pr[id] = { status: item.status || 'awaiting', reply: item.reply || '' }; }
+  logActivity('Создано: ' + (item.name || item.title || id), 'create'); saveColl(kind); closeModalInternal(); rerender(true); toast('Добавлено');
 }
 function handleClick(e) {
-  const t = e.target;
-  if (!(t instanceof Element)) return;
+  const t = e.target; if (!(t instanceof Element)) return;
   if (t.classList.contains('search-overlay')) { closeSearchInternal(); return; }
   if (t.classList.contains('modal-backdrop') || t.classList.contains('drawer-backdrop')) { closeModalInternal(); return; }
-  const shortcut = t.closest('[data-search-shortcut]');
-  if (shortcut) { const v = shortcut.dataset.searchShortcut; closeSearchInternal(); navigate(v); return; }
-  const searchRes = t.closest('[data-search-index]');
-  if (searchRes) { chooseSearchResult(Number(searchRes.dataset.searchIndex)); return; }
-  const nav = t.closest('[data-nav]');
-  if (nav) { navigate(nav.dataset.nav); return; }
-  const focus = t.closest('[data-focus]');
-  if (focus) {
-    const v = focus.dataset.focus; const a = focus.dataset.focusAction;
-    if (v === 'checklists') ui.checklistId = a === 'weekly' || a === 'weekly_report' ? 'weekly_report' : 'release';
-    navigate(v);
-    if (v === 'channels') setTimeout(() => { const el = $('.pr-layout'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 120);
-    return;
-  }
-  const weekTab = t.closest('[data-week]');
-  if (weekTab) { ui.cal.week = weekTab.dataset.week; rerender(true); return; }
-  const upRow = t.closest('.up-row');
-  if (upRow) { openCalendarModal(upRow.dataset.calendarId); return; }
-  const calRow = t.closest('.cal-row');
-  if (calRow) { if (!t.closest('select,button,a,input,textarea')) openCalendarModal(calRow.dataset.calendarId); return; }
-  const noteSelect = t.closest('[data-note-select]');
-  if (noteSelect) { ui.notes.selectedId = noteSelect.dataset.noteSelect; ui.notes.justCreated = false; renderView(); requestAnimationFrame(() => window.scrollTo(0, window.scrollY)); return; }
-  const openNote = t.closest('[data-open-note]');
-  if (openNote) { ui.notes.selectedId = openNote.dataset.openNote; ui.notes.search = ''; navigate('notes'); return; }
-  const cp = t.closest('[data-copy]');
-  if (cp) { e.preventDefault(); copyStyleButton(cp); copyText(cp.dataset.copy, cp.dataset.copyMsg || 'Скопировано'); return; }
+  const shortcut = t.closest('[data-search-shortcut]'); if (shortcut) { const v = shortcut.dataset.searchShortcut; closeSearchInternal(); navigate(v); return; }
+  const searchRes = t.closest('[data-search-index]'); if (searchRes) { chooseSearchResult(Number(searchRes.dataset.searchIndex)); return; }
+  const nav = t.closest('[data-nav]'); if (nav) { navigate(nav.dataset.nav); return; }
+  const boardSwitch = t.closest('[data-board-switch]');
+  if (boardSwitch) { ui.boards.current = boardSwitch.dataset.boardSwitch; ui.boards.search = ''; ui.boards.priority = 'all'; rerender(true); window.scrollTo(0, 0); return; }
+  const boardView = t.closest('[data-board-view]');
+  if (boardView) { ui.boards.view[ui.boards.current] = boardView.dataset.boardView; rerender(true); return; }
+  const boardDateField = t.closest('[data-board-datefield]');
+  if (boardDateField) { ui.boards.dateField[ui.boards.current] = boardDateField.dataset.boardDatefield; rerender(true); return; }
+  const weekTab = t.closest('[data-week]'); if (weekTab) { ui.cal.week = weekTab.dataset.week; rerender(true); return; }
+  const upRow = t.closest('.up-row'); if (upRow) { openCalendarModal(upRow.dataset.calendarId); return; }
+  const calRow = t.closest('.cal-row'); if (calRow) { if (!t.closest('select,button,a,input,textarea')) openCalendarModal(calRow.dataset.calendarId); return; }
+  const kcard = t.closest('.kcard'); if (kcard && !t.closest('button,a,input,select,textarea')) { openItemModal(kcard.dataset.itemId); return; }
+  const noteSelect = t.closest('[data-note-select]'); if (noteSelect) { ui.notes.selectedId = noteSelect.dataset.noteSelect; ui.notes.justCreated = false; renderView(); return; }
+  const openNote = t.closest('[data-open-note]'); if (openNote) { ui.notes.selectedId = openNote.dataset.openNote; ui.notes.search = ''; navigate('notes'); return; }
+  const cp = t.closest('[data-copy]'); if (cp) { e.preventDefault(); copyStyleButton(cp); copyText(cp.dataset.copy, cp.dataset.copyMsg || 'Скопировано'); return; }
   const actEl = t.closest('[data-action]');
   if (actEl) {
-    const act = actEl.dataset.action;
+    e.preventDefault(); const act = actEl.dataset.action;
     if (act === 'close-modal') { closeModalInternal(); return; }
     if (act === 'new-note') { createNote(); return; }
     if (act === 'open-film') { openFilmModal(actEl.dataset.filmId); return; }
-    if (act === 'toggle-film') {
-      const id = actEl.dataset.filmId, pf = actEl.dataset.platform; const part = data.filmParts.find(x => x.id === id); if (!part) return;
-      const cur = filmState(part); const next = !cur[pf]; setFilmState(id, { [pf]: next });
-      rerender(true);
-      const labels = { youtube: 'YouTube', vk: 'VK', instagram: 'Instagram', telegram: 'Telegram' };
-      if (next) toast('Отмечено: ' + labels[pf] + ' · часть ' + part.n); else toast('Снята отметка: ' + labels[pf] + ' · часть ' + part.n);
+    if (act === 'toggle-film') { const id = actEl.dataset.filmId, pf = actEl.dataset.platform; const part = getFilmParts().find(x => x.id === id); if (!part) return; filmState(part); const cur = filmState(part); const next = !cur[pf]; setFilmState(id, { [pf]: next }); rerender(true); if (activeFilmId === id && $('#modal-root .drawer')) openFilmModal(id); const labels = { youtube: 'YouTube', vk: 'VK', instagram: 'Instagram', telegram: 'Telegram' }; toast(next ? 'Отмечено: ' + labels[pf] + ' · часть ' + part.n : 'Снята отметка: ' + labels[pf] + ' · часть ' + part.n); return; }
+    if (act === 'new-item') { openItemModal(null, { type: actEl.dataset.itemType || 'task', status: actEl.dataset.itemStatus || '', today: actEl.dataset.defaultToday === '1' }); return; }
+    if (act === 'edit-item') { openItemModal(actEl.dataset.itemId); return; }
+    if (act === 'delete-item') {
+      const it = findItem(actEl.dataset.itemId); if (!it) return;
+      if (!window.confirm('Удалить «' + it.title + '»? Это действие нельзя отменить.')) return;
+      deleteItemRaw(it.id); logActivity('Удалено: «' + it.title + '»', 'delete'); saveState(); closeModalInternal(); rerender(true); toast('Удалено');
       return;
     }
-    if (act === 'lock') { closeSearchInternal(); closeModalInternal(); lockApp(); return; }
+    if (act === 'duplicate-item') {
+      const src = findItem(actEl.dataset.itemId); if (!src) return;
+      const now = new Date().toISOString(); const copy = JSON.parse(JSON.stringify(src)); copy.id = newItemId(src.type); copy.title = src.title + ' (копия)'; copy.status = firstStatus(src.type); copy.completedAt = ''; copy.pinned = false; copy.createdAt = now; copy.updatedAt = now; delete copy.lastDoneAt;
+      saveCustomItem(copy); logActivity('Дублировано: «' + src.title + '»', 'create'); saveState(); closeModalInternal();
+      if (currentView === 'boards') rerender(true); else navigate('boards');
+      setTimeout(() => openItemModal(copy.id), currentView === 'boards' ? 20 : 120); toast('Создана копия');
+      return;
+    }
+    if (act === 'toggle-item-done') {
+      const it = findItem(actEl.dataset.itemId); if (!it) return;
+      const next = isTerminalStatus(it.type, it.status) ? firstStatus(it.type) : 'done';
+      applyStatusChange(it.id, next); rerender(true); return;
+    }
+    if (act === 'focus-done') {
+      const it = findItem(actEl.dataset.itemId); if (!it) return;
+      applyStatusChange(it.id, 'done'); rerender(true); return;
+    }
+    if (act === 'postpone-item') {
+      const it = findItem(actEl.dataset.itemId); if (!it) return; const days = Number(actEl.dataset.days || 1);
+      const nd = postponeItemById(it.id, days); rerender(true); toast('«' + it.title + '» перенесено на ' + (nd ? formatCalDate(nd) : '+' + days + ' дн.'));
+      return;
+    }
+    if (act === 'new-calendar') { const c = createCalendarItem({}); logActivity('Создана публикация: «' + c.title + '»', 'create'); saveState(); rerender(true); openCalendarModal(c.id); toast('Публикация создана'); return; }
+    if (act === 'edit-calendar' || act === 'open-calendar') { openCalendarModal(actEl.dataset.id || actEl.dataset.calendarId); return; }
+    if (act === 'duplicate-calendar') { const id = actEl.dataset.id; const src = allCalendar().find(x => x.id === id); const copy = duplicateCalendarItem(id); if (copy) { logActivity('Дублирована публикация: «' + (src ? src.title : copy.title) + '»', 'create'); saveState(); closeModalInternal(); rerender(true); openCalendarModal(copy.id); toast('Публикация скопирована'); } return; }
+    if (act === 'delete-calendar') {
+      const id = actEl.dataset.id; const it = allCalendar().find(x => x.id === id); if (!it) return;
+      if (!window.confirm('Удалить публикацию «' + it.title + '»? Это действие нельзя отменить.')) return;
+      deleteCalendarItem(id); logActivity('Удалена публикация: «' + it.title + '»', 'delete'); saveState(); closeModalInternal(); rerender(true); toast('Публикация удалена'); return;
+    }
+    if (act === 'focus-done-calendar') {
+      const id = actEl.dataset.id; const it = allCalendar().find(x => x.id === id); if (!it) return;
+      updateCalendarItem(id, { stage: 'published', updatedAt: new Date().toISOString() }); logActivity('Публикация опубликована: «' + it.title + '»', 'status'); saveState(); rerender(true); toast('«' + it.title + '» — опубликовано'); return;
+    }
+    if (act === 'postpone-calendar') {
+      const id = actEl.dataset.id; const it = allCalendar().find(x => x.id === id); if (!it) return; const days = Number(actEl.dataset.days || 1); const d = postponeCalendar(id, days); rerender(true); toast('«' + it.title + '» перенесена на ' + formatCalDate(d)); return;
+    }
+    if (act === 'edit-check-item') { openChecklistItemModal(actEl.dataset.checklistId, actEl.dataset.itemId); return; }
+    if (act === 'edit-checklist') { openChecklistMetaModal(actEl.dataset.checklistId); return; }
+    if (act === 'delete-checklist') {
+      const list = getChecklists().find(l => l.id === actEl.dataset.checklistId); if (!list) return;
+      if (!window.confirm('Удалить чек-лист «' + list.title + '» со всеми пунктами? (Локально; сброс настроек вернёт исходный.)')) return;
+      deleteChecklistById(list.id); logActivity('Удалён чек-лист: «' + list.title + '»', 'delete'); saveState(); const rest = getChecklists(); ui.checklistId = rest.length ? rest[0].id : ''; closeModalInternal(); rerender(true); toast('Чек-лист удалён'); return;
+    }
+    if (act === 'delete-check-item') {
+      const itemId = actEl.dataset.itemId; if (!window.confirm('Удалить этот пункт из чек-листа?')) return;
+      deleteChecklistItemById(itemId); logActivity('Удалён пункт чек-листа', 'delete'); saveState(); closeModalInternal(); rerender(true); toast('Пункт удалён'); return;
+    }
+    if (act === 'focus-done-check') { const id = actEl.dataset.itemId; setChecked(id, true); logActivity('Выполнен шаг чек-листа', 'status'); saveState(); rerender(true); toast('Шаг выполнен'); return; }
+    if (act === 'postpone-check') {
+      const id = actEl.dataset.itemId; const all = getChecklists(); let found = null; all.forEach(l => { const x = l.items.find(i => i.id === id); if (x) found = { item: x, list: l }; });
+      if (!found) return; const days = Number(actEl.dataset.days || 1); const nd = addDays(found.item.dueDate || todayKey(), days);
+      updateChecklistItemFields(id, { dueDate: nd }); logActivity('Шаг чек-листа перенесён на ' + formatCalDate(nd) + ': «' + trunc(found.item.text, 40) + '»', 'move'); saveState(); rerender(true); toast('Шаг перенесён на ' + formatCalDate(nd)); return;
+    }
     if (act === 'remove-check') { removeChecklistItem(actEl.dataset.checklistId, actEl.dataset.itemId); return; }
     if (act === 'reset-checklist') { resetChecklist(actEl.dataset.checklistId); return; }
     if (act === 'new-checklist') { openNewChecklistModal(); return; }
+    if (act === 'new-collection') { openCollectionForm(actEl.dataset.kind, null); return; }
+    if (act === 'edit-collection') { openCollectionForm(actEl.dataset.kind, actEl.dataset.id); return; }
+    if (act === 'delete-collection') {
+      const kind = actEl.dataset.kind, id = actEl.dataset.id; const list = ensureColl(kind); const item = list.find(x => x.id === id); if (!item) return;
+      if (!window.confirm('Удалить «' + (item.name || item.title || item.id) + '»? Это действие нельзя отменить.')) return;
+      const idx = list.findIndex(x => x.id === id); if (idx >= 0) list.splice(idx, 1);
+      if (kind === 'prWave' && state.pr) delete state.pr[id];
+      logActivity('Удалено: ' + (item.name || item.title || item.id), 'delete'); saveColl(kind); closeModalInternal(); rerender(true); toast('Удалено'); return;
+    }
+    if (act === 'lock') { closeSearchInternal(); closeModalInternal(); lockApp(); return; }
     if (act === 'pin-note') { togglePinNote(actEl.dataset.noteId); return; }
     if (act === 'copy-note') { const n = getNotes().find(x => x.id === actEl.dataset.noteId); if (n) copyText((n.title || '') + '\n\n' + (n.body || ''), 'Заметка скопирована'); return; }
     if (act === 'delete-note') { deleteSelectedNote(actEl.dataset.noteId); return; }
@@ -1328,20 +2147,14 @@ function handleClick(e) {
     if (act === 'import-backup') { const f = $('#import-file'); if (f) f.click(); return; }
     if (act === 'reset-local') { resetLocal(); return; }
     if (act === 'set-theme') { updateTheme(actEl.dataset.themeValue || 'dark'); return; }
-    if (act === 'open-doc-path') {
-      const doc = data.docs.find(d => d.path === actEl.dataset.openDocPath);
-      if (doc) window.open(doc.githubUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
+    if (act === 'open-doc-path') { const doc = data.docs.find(d => d.path === actEl.dataset.openDocPath); if (doc) window.open(doc.githubUrl, '_blank', 'noopener,noreferrer'); return; }
   }
 }
-function copyStyleButton(el) {
-  el.style.color = 'var(--green)';
-  setTimeout(() => { el.style.color = ''; }, 650);
-}
+function copyStyleButton(el) { el.style.color = 'var(--green)'; setTimeout(() => { el.style.color = ''; }, 650); }
 function handleInput(e) {
   const t = e.target; if (!(t instanceof Element)) return;
   if (t.id === 'cal-search') { ui.cal.search = t.value; rerenderWithFocus('#cal-search'); return; }
+  if (t.id === 'board-search') { ui.boards.search = t.value; rerenderWithFocus('#board-search'); return; }
   if (t.id === 'media-search') { ui.media.search = t.value; rerenderWithFocus('#media-search'); return; }
   if (t.id === 'pr-search') { ui.channels.search = t.value; rerenderWithFocus('#pr-search'); return; }
   if (t.id === 'docs-search') { ui.docs.search = t.value; rerenderWithFocus('#docs-search'); return; }
@@ -1356,63 +2169,60 @@ function handleChange(e) {
   const t = e.target; if (!(t instanceof Element)) return;
   if (t.matches('[data-check-id]')) { setChecked(t.dataset.checkId, t.checked); rerender(true); return; }
   if (t.matches('[data-calendar-stage]')) {
-    const id = t.dataset.calendarStage; setCalState(id, { stage: t.value }); rerender(true);
-    toast('Статус: ' + (STAGES[t.value] || STAGES.planned).label); return;
+    const id = t.dataset.calendarStage; const it = allCalendar().find(x => x.id === id); setCalState(id, { stage: t.value }); if (it) { logActivity('Публикация: «' + it.title + '» → ' + ((STAGES[t.value] || { label: t.value }).label), 'status'); saveState(); } rerender(true); toast('Статус: ' + (STAGES[t.value] || STAGES.planned).label); return;
   }
-  if (t.matches('[data-drawer-cal-stage]')) {
-    const id = t.dataset.drawerCalStage; setCalState(id, { stage: t.value }); rerender(true);
-    toast('Статус: ' + (STAGES[t.value] || STAGES.planned).label); return;
-  }
-  if (t.id === 'drawer-cal-url') { setCalState(activeCalendarId || t.dataset.calId, { url: t.value }); rerender(true); return; }
-  if (t.matches('[data-pr-status]')) { setPrState(t.dataset.prId, { status: t.value }); rerender(true); toast('Статус касания обновлён'); return; }
+  if (t.matches('[data-pr-status]')) { const id = t.dataset.prId; setPrState(id, { status: t.value }); const list = ensureColl('prWave'); const item = list.find(x => x.id === id); if (item) { item.status = t.value; saveColl('prWave'); } rerender(true); toast('Статус касания обновлён'); return; }
+  if (t.id === 'item-type') { const sel = $('#item-status'); if (sel) { const cur = sel.value; const list = statusList(t.value); sel.innerHTML = list.map(s => '<option value="' + s.id + '">' + esc(s.label) + '</option>').join(''); if (list.some(s => s.id === cur)) sel.value = cur; } return; }
   if (t.id === 'cal-type') { ui.cal.type = t.value; rerender(true); return; }
   if (t.id === 'cal-stage') { ui.cal.status = t.value; rerender(true); return; }
   if (t.id === 'pr-type') { ui.channels.type = t.value; rerender(true); return; }
   if (t.id === 'pr-priority') { ui.channels.priority = t.value; rerender(true); return; }
   if (t.id === 'docs-folder') { ui.docs.folder = t.value; rerender(true); return; }
+  if (t.id === 'board-priority') { ui.boards.priority = t.value; rerender(true); return; }
+  if (t.matches('[data-setting]')) { const key = t.dataset.setting; if (!state.settings) state.settings = {}; state.settings[key] = t.checked; saveState(); logActivity('Автоматизация: ' + (t.checked ? 'вкл' : 'выкл') + ' · ' + key, 'auto'); saveState(); rerender(true); toast('Настройка сохранена'); return; }
   if (t.id === 'import-file') { const f = t.files && t.files[0]; if (f) importBackupFile(f); t.value = ''; return; }
 }
 async function handleSubmit(e) {
   const form = e.target;
   if (form.id === 'unlock-form') {
-    e.preventDefault();
-    const pwEl = $('#unlock-password'); const btn = $('#unlock-submit'); const errEl = $('#unlock-error'); const gate = $('#gate'); const rem = $('#unlock-remember');
-    const password = pwEl.value;
+    e.preventDefault(); const pwEl = $('#unlock-password'); const btn = $('#unlock-submit'); const errEl = $('#unlock-error'); const gate = $('#gate'); const rem = $('#unlock-remember'); const password = pwEl.value;
     errEl.hidden = true; errEl.textContent = '';
     if (!password) { errEl.textContent = 'Введи пароль доступа.'; errEl.hidden = false; pwEl.focus(); return; }
     gate.classList.add('loading'); btn.disabled = true; pwEl.disabled = true;
-    try {
-      await unlockWithPassword(password, !!rem.checked);
-      pwEl.value = ''; errEl.hidden = true;
-    } catch (err) {
-      const msg = String(err && err.message || '');
-      errEl.textContent = /vault|fetch|Failed to fetch|NetworkError|load/i.test(msg) && !/operation-specific/i.test(msg) ? 'Не удалось загрузить данные. Проверь соединение и обнови страницу.' : 'Неверный пароль. Проверь раскладку и пароль — и попробуй ещё раз.';
-      errEl.hidden = false;
-    } finally {
-      gate.classList.remove('loading'); btn.disabled = false; pwEl.disabled = false;
-      if (!data) { pwEl.focus(); pwEl.select(); }
-    }
+    try { await unlockWithPassword(password, !!rem.checked); pwEl.value = ''; errEl.hidden = true; }
+    catch (err) { const msg = String(err && err.message || ''); errEl.textContent = /vault|fetch|Failed to fetch|NetworkError|load/i.test(msg) && !/operation-specific/i.test(msg) ? 'Не удалось загрузить данные. Проверь соединение и обнови страницу.' : 'Неверный пароль. Проверь раскладку и пароль — и попробуй ещё раз.'; errEl.hidden = false; }
+    finally { gate.classList.remove('loading'); btn.disabled = false; pwEl.disabled = false; if (!data) { pwEl.focus(); pwEl.select(); } }
     return;
   }
   if (form.id === 'new-checklist-form') {
-    e.preventDefault();
-    const inp = form.querySelector('#new-checklist-name'); const title = ((inp && inp.value) || '').trim();
+    e.preventDefault(); const inp = form.querySelector('#new-checklist-name'); const title = ((inp && inp.value) || '').trim();
     if (!title) { toast('Введи название чек-листа', 'error'); if (inp) inp.focus(); return; }
     const id = 'custom-' + Date.now(); if (!Array.isArray(state.customLists)) state.customLists = [];
     state.customLists.push({ id, title, description: 'Пользовательский чек-лист · добавляй пункты ниже', icon: 'check', items: [] });
-    saveState(); searchIndexCache = null; closeModalInternal(); ui.checklistId = id; rerender(true); toast('Чек-лист «' + title + '» создан');
-    return;
+    saveState(); searchIndexCache = null; closeModalInternal(); ui.checklistId = id; rerender(true); toast('Чек-лист «' + title + '» создан'); return;
   }
-  if (form.matches('form[data-form="add-check"]')) {
-    e.preventDefault();
-    const input = form.querySelector('input'); const val = (input.value || '').trim();
+  const df = form.dataset.form;
+  if (df === 'add-check') {
+    e.preventDefault(); const input = form.querySelector('#check-add-input'); const dueEl = form.querySelector('#check-add-due'); const val = (input.value || '').trim();
     if (!val) { toast('Введи текст пункта', 'error'); input.focus(); return; }
-    addChecklistItem(form.dataset.checklistId, val); input.value = '';
-    rerender(true);
-    toast('Пункт добавлен');
-    requestAnimationFrame(() => { const inp = $('#check-add-input'); if (inp) inp.focus(); });
-    return;
+    addChecklistItem(form.dataset.checklistId, val, dueEl ? dueEl.value : ''); input.value = ''; if (dueEl) dueEl.value = '';
+    rerender(true); toast('Пункт добавлен'); requestAnimationFrame(() => { const inp = $('#check-add-input'); if (inp) inp.focus(); }); return;
   }
+  if (df === 'focus-add') {
+    e.preventDefault(); const input = $('#focus-add-input'); const val = (input.value || '').trim(); if (!val) { toast('Напиши, что сделать', 'error'); input.focus(); return; }
+    const res = quickCreate('tasks', val, { today: true }); if (res.error) { toast(res.error, 'error'); return; }
+    input.value = ''; rerender(true); const it = res.item; toast(it.dueDate === todayKey() || it.date === todayKey() ? 'Добавлено в фокус: «' + it.title + '»' : 'Создано на ' + formatCalDate(it.dueDate || it.date) + ': «' + it.title + '»'); requestAnimationFrame(() => { const inp = $('#focus-add-input'); if (inp) inp.focus(); }); return;
+  }
+  if (df === 'quick-add') {
+    e.preventDefault(); const boardKey = form.dataset.board || ui.boards.current; const input = $('#quick-add-input'); const val = (input.value || '').trim(); if (!val) { toast('Напиши название', 'error'); input.focus(); return; }
+    const res = quickCreate(boardKey, val, {}); if (res.error) { toast(res.error, 'error'); return; }
+    input.value = ''; rerender(true); toast('Добавлено: «' + res.item.title + '»' + ((res.item.dueDate || res.item.date) ? ' · ' + formatCalDate(res.item.dueDate || res.item.date) : '')); requestAnimationFrame(() => { const inp = $('#quick-add-input'); if (inp) inp.focus(); }); return;
+  }
+  if (df === 'item-editor') { e.preventDefault(); saveItemFromForm(form); return; }
+  if (df === 'calendar-editor') { e.preventDefault(); saveCalendarFromForm(form); return; }
+  if (df === 'check-item-editor') { e.preventDefault(); saveCheckItemFromForm(form); return; }
+  if (df === 'checklist-meta') { e.preventDefault(); saveCheckMetaFromForm(form); return; }
+  if (df === 'collection-form') { e.preventDefault(); saveCollectionFromForm(form); return; }
 }
 function handleKeydown(e) {
   if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'k' && data) { e.preventDefault(); openSearch(); return; }
@@ -1428,10 +2238,35 @@ function handleKeydown(e) {
     if (e.key === 'ArrowUp') { e.preventDefault(); if (results.length) { ui.searchIndex = Math.max(0, (ui.searchIndex || 0) - 1); updateSearchHighlight(); } return; }
     if (e.key === 'Enter') { e.preventDefault(); if (results.length) chooseSearchResult(ui.searchIndex || 0); return; }
   }
-  if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.closest && e.target.closest('.cal-row') && !e.target.closest('select,button,a,input,textarea')) {
-    e.preventDefault(); const row = e.target.closest('.cal-row'); if (row) openCalendarModal(row.dataset.calendarId);
+  if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.closest && !e.target.closest('select,button,a,input,textarea')) {
+    const row = e.target.closest('.cal-row'); if (row) { e.preventDefault(); openCalendarModal(row.dataset.calendarId); return; }
+    const kc = e.target.closest('.kcard'); if (kc) { e.preventDefault(); openItemModal(kc.dataset.itemId); return; }
   }
 }
+let dragItemId = null;
+function handleDragStart(e) {
+  const card = e.target && e.target.closest ? e.target.closest('.kcard') : null; if (!card) return;
+  if (e.target.closest('button,a,input,select,textarea')) { e.preventDefault(); return; }
+  dragItemId = card.dataset.itemId; card.classList.add('dragging'); try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragItemId); } catch (err) {}
+}
+function handleDragOver(e) {
+  if (!dragItemId) return; const col = e.target && e.target.closest ? e.target.closest('.kcol[data-drop-kind]') : null; if (!col) return;
+  e.preventDefault(); try { e.dataTransfer.dropEffect = 'move'; } catch (err) {}
+  document.querySelectorAll('.kcol.dragover').forEach(x => { if (x !== col) x.classList.remove('dragover'); }); col.classList.add('dragover');
+}
+function handleDragLeave(e) { const col = e.target && e.target.closest ? e.target.closest('.kcol') : null; if (col && !(e.relatedTarget && col.contains(e.relatedTarget))) col.classList.remove('dragover'); }
+function handleDrop(e) {
+  const col = e.target && e.target.closest ? e.target.closest('.kcol[data-drop-kind]') : null; if (!col) return;
+  e.preventDefault(); const id = dragItemId; dragItemId = null; col.classList.remove('dragover'); if (!id) return;
+  const kind = col.dataset.dropKind; const val = col.dataset.dropValue || ''; const it = findItem(id); if (!it) return;
+  if (kind === 'status') {
+    const label = statusInfo(it.type, val).label; const res = applyStatusChange(id, val, true); rerender(true);
+    if (res && res.repeatNext) toast('Повтор: «' + it.title + '» перенесено на ' + formatCalDate(res.repeatNext)); else toast('«' + it.title + '» → ' + label);
+  } else if (kind === 'date') {
+    const field = col.dataset.dropField || 'date'; moveItemDate(id, field, val); rerender(true); const label = (BOARD_DEFS[boardOfType(it.type)].dateFields.find(f => f.id === field) || { label: 'Дата' }).label; toast(val ? '«' + it.title + '» · ' + label + ' → ' + formatCalDate(val) : '«' + it.title + '» · дата очищена');
+  }
+}
+function handleDragEnd() { dragItemId = null; document.querySelectorAll('.kcol.dragover').forEach(x => x.classList.remove('dragover')); document.querySelectorAll('.kcard.dragging').forEach(x => x.classList.remove('dragging')); }
 async function init() {
   applyTheme(state.theme || 'dark');
   $('#unlock-form').addEventListener('submit', handleSubmit);
@@ -1446,17 +2281,15 @@ async function init() {
   document.addEventListener('change', handleChange);
   document.addEventListener('submit', handleSubmit);
   document.addEventListener('keydown', handleKeydown);
-  const pw = $('#unlock-password');
-  const stored = storedKey();
-  if (stored) {
-    $('#gate').classList.add('loading');
-    try { await tryStoredKey(); } catch (e) { clearStoredKey(); }
-    $('#gate').classList.remove('loading');
-  }
+  document.addEventListener('dragstart', handleDragStart);
+  document.addEventListener('dragover', handleDragOver);
+  document.addEventListener('dragleave', handleDragLeave);
+  document.addEventListener('drop', handleDrop);
+  document.addEventListener('dragend', handleDragEnd);
+  const pw = $('#unlock-password'); const stored = storedKey();
+  if (stored) { $('#gate').classList.add('loading'); try { await tryStoredKey(); } catch (e) { clearStoredKey(); } $('#gate').classList.remove('loading'); }
   if (!data && pw) setTimeout(() => { try { pw.focus(); } catch (e) {} }, 80);
 }
-
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
 else init();
-
 })();

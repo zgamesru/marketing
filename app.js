@@ -13,6 +13,230 @@ const TAB_ID = 'tab-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8
 let syncChannel = null;
 let idbPromise = null;
 
+const STUDIO_BASE = (function () { try { const v = localStorage.getItem('zgames-workdesk-studio-base'); return String(v || 'http://127.0.0.1:8765').replace(/\/+$/, ''); } catch (e) { return 'http://127.0.0.1:8765'; } })();
+/* ---------- Studio bridge: publish prepared content from Workdesk ---------- */
+const STUDIO_PLATFORMS = { telegram: { label: 'Telegram' }, vk: { label: 'VK' } };
+const STUDIO_ORDER = ['telegram', 'vk'];
+let studioReady = { state: 'idle', data: null, error: '', loadedAt: 0, loading: null };
+let studioPublishBusy = false;
+function studioLabel(plat) { return (STUDIO_PLATFORMS[plat] || { label: plat }).label; }
+function studioConn(plat) {
+  const list = (studioReady.data && studioReady.data.connections) || [];
+  return list.find(function (c) { return c.platform === plat; }) || null;
+}
+function studioConnReady(plat) { const c = studioConn(plat) || {}; return !!(c.configured && c.implemented !== false); }
+function studioReadyPlatform(m, plat) {
+  const info = m && m.platforms ? m.platforms[plat] : null; const c = studioConn(plat) || {};
+  return !!(info && info.ready && c.configured && c.implemented !== false);
+}
+function studioPublished(m, plat) { return (m && m.published && m.published[plat]) || null; }
+function studioMaterial(id) {
+  const list = (studioReady.data && studioReady.data.materials) || [];
+  return list.find(function (m) { return m.id === id; }) || null;
+}
+function studioReadyForPlan(planId) {
+  const list = (studioReady.data && studioReady.data.materials) || [];
+  return list.find(function (m) { return m.planId && m.planId === planId; }) || null;
+}
+function studioHasAvailable(m) {
+  return STUDIO_ORDER.some(function (p) { return studioReadyPlatform(m, p) && !studioPublished(m, p); });
+}
+function studioDur(sec) { const n = Number(sec || 0); return n ? (n.toFixed(1).replace('.', ',') + ' с') : ''; }
+function studioWhen(iso) {
+  if (!iso) return '';
+  const d = new Date(iso); if (isNaN(d.getTime())) return String(iso);
+  return pad2(d.getDate()) + '.' + pad2(d.getMonth() + 1) + ', ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+function studioErrorHuman(e) {
+  const msg = String((e && e.message) || e || '');
+  if (/Failed to fetch|NetworkError|Load failed|fetch failed|ERR_/i.test(msg)) return 'Локальный мост Студии не отвечает. Запусти 11_Studio/start_studio.bat на этом компьютере и повтори.';
+  return msg || 'Неизвестная ошибка локального моста';
+}
+async function studioFetch(path, opts) {
+  opts = opts || {};
+  const init = { method: opts.method || 'GET', cache: 'no-store', headers: { 'Accept': 'application/json' } };
+  if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
+  const res = await fetch(STUDIO_BASE + path, init);
+  let j = null; try { j = await res.json(); } catch (e) {}
+  if (!res.ok) { const er = new Error((j && j.error) || ('HTTP ' + res.status)); er.status = res.status; throw er; }
+  if (j === null) throw new Error('Пустой ответ локального моста');
+  return j;
+}
+async function studioRefresh(force) {
+  if (!data) return null;
+  if (studioReady.loading) return studioReady.loading;
+  if (!force && studioReady.state === 'ok' && Date.now() - studioReady.loadedAt < 15000) return studioReady.data;
+  studioReady.state = 'loading';
+  const p = (async function () {
+    try {
+      const j = await studioFetch('/api/workdesk/ready');
+      if (!j || !Array.isArray(j.materials)) throw new Error('Неожиданный ответ локального моста');
+      studioReady.data = j; studioReady.state = 'ok'; studioReady.error = ''; studioReady.loadedAt = Date.now();
+    } catch (e) {
+      studioReady.state = 'error'; studioReady.error = studioErrorHuman(e);
+    } finally {
+      studioReady.loading = null;
+    }
+    if (currentView === 'publications' && data) { try { rerender(true); } catch (e) {} }
+    return studioReady.data;
+  })();
+  studioReady.loading = p;
+  return p;
+}
+function studioConnChip(plat) {
+  const c = studioConn(plat) || {}; const ok = studioConnReady(plat);
+  const text = ok ? (c.targetLabel || c.accountLabel || 'подключено') : 'не подключена';
+  return '<span class="studio-conn ' + (ok ? 'ok' : 'off') + '"><i></i>' + esc(studioLabel(plat)) + ' · ' + esc(text) + '</span>';
+}
+function studioBridgeHtml() {
+  if (studioReady.state === 'loading') return '<div class="studio-bridge loading"><span class="studio-spinner"></span><b>Проверяю локальный мост Студии…</b><span>Публикация станет доступна после ответа.</span></div>';
+  if (studioReady.state === 'error') return '<div class="studio-bridge error"><div><b>Локальный мост Студии недоступен</b><span>' + esc(studioReady.error || '') + '</span></div><button class="btn btn-soft btn-sm" type="button" data-action="studio-refresh">Проверить снова</button></div>';
+  if (studioReady.state === 'ok') return '<div class="studio-bridge ok"><div class="studio-bridge-main"><i class="status-dot lime"></i><b>Локальный мост Студии подключён</b></div><div class="studio-conns">' + STUDIO_ORDER.map(studioConnChip).join('') + '</div><button class="btn btn-ghost btn-sm" type="button" data-action="studio-refresh">Обновить</button></div>';
+  return '<div class="studio-bridge"><span>Проверяю локальный мост Студии…</span><button class="btn btn-soft btn-sm" type="button" data-action="studio-refresh">Проверить</button></div>';
+}
+function studioReadyPathsHtml(m) {
+  return STUDIO_ORDER.map(function (plat) {
+    const info = m.platforms ? m.platforms[plat] : null; if (!info || !info.exists) return '';
+    const pub = studioPublished(m, plat);
+    const tag = pub ? '<span class="studio-file-tag pub">✓ опубликовано ' + esc(studioWhen(pub.publishedAt)) + '</span>' : (info.ready ? '<span class="studio-file-tag ok">' + (info.preparedCopy ? 'компактная копия' : 'готов к загрузке') + '</span>' : '<span class="studio-file-tag warn">нужна подготовка</span>');
+    return '<div class="studio-file-row"><div class="studio-file-top"><b>' + esc(studioLabel(plat)) + '</b><span>' + esc(info.sizeMb || 0) + ' МБ' + (info.duration ? ' · ' + esc(studioDur(info.duration)) : '') + '</span>' + tag + '</div><code class="studio-path">' + esc(info.path || '') + '</code>' + (info.ready ? '' : '<div class="studio-reason">' + esc(info.reason || '') + '</div>') + (pub && pub.url ? '<a class="studio-pub-link" href="' + attr(pub.url) + '" target="_blank" rel="noopener">Открыть публикацию ↗</a>' : '') + '</div>';
+  }).join('');
+}
+function studioTodayPanelHtml() {
+  const tk = todayKey();
+  const items = allCalendar().filter(function (x) { return x.date === tk; }).sort(function (a, b) { return String(a.timeMsk || '').localeCompare(String(b.timeMsk || '')); });
+  let body = '';
+  if (!items.length) {
+    body = '<div class="empty-state"><strong>На сегодня публикаций в плане нет</strong>Проверь неделю или добавь публикацию в контент-план ниже.</div>';
+  } else {
+    body = '<div class="studio-today-list">' + items.map(function (it) {
+      const st = calState(it); const isPub = st.stage === 'published'; const stLabel = (STAGES[st.stage] || STAGES.planned).label;
+      const ready = studioReadyForPlan(it.id);
+      let action = '';
+      if (ready) {
+        const avail = studioHasAvailable(ready);
+        const pubCount = Object.keys(ready.published || {}).filter(function (p) { return ready.platforms && ready.platforms[p]; }).length;
+        action = '<div class="studio-ready-block"><div class="studio-ready-files">' + studioReadyPathsHtml(ready) + '</div><div class="studio-today-actions"><button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="' + attr(ready.id) + '"' + (avail ? '' : ' disabled') + '>' + (avail ? ic('send') + ' Опубликовать…' : (pubCount ? '✓ Опубликовано' : 'Нет доступных площадок')) + '</button><span class="studio-hint">' + (avail ? 'Выберешь площадки в окне подтверждения' : (pubCount ? 'Ссылка — в карточке публикации' : 'Проверь «Подключения» в Студии')) + '</span></div></div>';
+      } else if (studioReady.state !== 'ok') {
+        action = '<div class="studio-not-ready"><b>' + ic('clock') + ' Готовность пока не проверить</b><span>Локальный мост Студии ещё не ответил. Если Студия на компьютере выключена — запусти 11_Studio/start_studio.bat и нажми «Проверить снова».</span></div>';
+      } else {
+        action = '<div class="studio-not-ready"><b>' + ic('clock') + ' Материал ещё не подготовлен</b><span>Напиши в чат: «подготовь ' + esc(it.id) + '» — я подготовлю файл и подписи, загружу их сюда, и кнопка появится.</span></div>';
+      }
+      const planPlats = (it.platforms || []).join(' · ');
+      return '<article class="studio-today-item' + (isPub ? ' published' : '') + '"><div class="studio-today-head"><div class="studio-today-time"><b>' + esc(it.timeMsk || '—') + '</b><span>МСК</span></div><div class="studio-today-main"><div class="studio-today-top"><span class="eyebrow">' + esc(it.type || 'Публикация') + ' · ' + esc(it.id) + '</span><span class="pill ' + (isPub ? 'pill-green' : 'pill-cream') + '">' + esc(stLabel) + '</span></div><h3>' + esc(it.title || '—') + '</h3><div class="studio-today-meta"><span>' + esc(planPlats || 'площадки не указаны') + '</span>' + (st.url ? '<a href="' + attr(st.url) + '" target="_blank" rel="noopener">открыть публикацию ↗</a>' : '') + '</div></div></div>' + action + '</article>';
+    }).join('') + '</div>';
+  }
+  return '<section class="section studio-today-section" id="today-publish"><div class="sec-head"><div><div class="eyebrow">ПЛАН НА СЕГОДНЯ · ' + esc(tk) + '</div><h2>Что публикуем сегодня</h2><p>Сначала сверься с планом. Где материал готов — рядом путь к файлу и кнопка «Опубликовать…»; где не готов — напиши в чат, я подготовлю и загружу.</p></div><div class="sec-side"><span class="pill">' + items.length + ' в плане</span></div></div>' + studioBridgeHtml() + body + '</section>';
+}
+function studioSetModal(html) { const root = $('#modal-root'); if (root) root.innerHTML = html; updateBodyLock(); }
+function studioModalShell(title, subtitle, bodyHtml, actionsHtml) {
+  return '<div class="modal-backdrop studio-modal-backdrop"><div class="modal studio-modal" role="dialog" aria-modal="true" aria-label="' + attr(title) + '"><div class="modal-head"><div class="modal-head-main"><div class="modal-eyebrow">WORKDESK STUDIO · ЛОКАЛЬНЫЙ МОСТ</div><div class="modal-title">' + esc(title) + '</div>' + (subtitle ? '<div class="modal-sub">' + subtitle + '</div>' : '') + '</div><button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">' + ic('x') + '</button></div><div class="modal-body">' + bodyHtml + '</div>' + (actionsHtml ? '<div class="modal-actions">' + actionsHtml + '</div>' : '') + '</div></div>';
+}
+function studioShowBridgeError(readyId, e) {
+  const msg = studioErrorHuman(e);
+  const body = '<div class="studio-alert bad"><b>Локальный мост недоступен</b><p>' + esc(msg) + '</p><p>На этом компьютере должен быть запущен Workdesk Studio: <code>11_Studio/start_studio.bat</code> (локально, <code>http://127.0.0.1:8765</code>). Затем нажми «Повторить».</p></div>';
+  const actions = '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="' + attr(readyId || '') + '">Повторить</button>';
+  studioSetModal(studioModalShell('Публикация недоступна', 'Локальный мост Студии не ответил.', body, actions));
+}
+function studioOpenPublish(readyId) {
+  const known = studioMaterial(readyId);
+  if (known && studioReady.state === 'ok') { studioShowPublishModal(known); return; }
+  studioSetModal(studioModalShell('Загружаю материалы…', 'Проверяю локальный мост Студии и готовый контент.', '<div class="studio-load-box"><span class="studio-spinner"></span><span>Проверяю локальный мост и готовый материал…</span></div>', ''));
+  (async function () {
+    try {
+      if (!known || studioReady.state !== 'ok') await studioRefresh(true);
+      const m = studioMaterial(readyId);
+      if (!m) throw new Error('Материал не найден в каталоге локального моста. Обнови страницу и повтори.');
+      studioShowPublishModal(m);
+    } catch (e) { studioShowBridgeError(readyId, e); }
+  })();
+}
+function studioShowPublishModal(m) {
+  let rows = ''; let any = false;
+  STUDIO_ORDER.forEach(function (plat) {
+    const info = m.platforms ? m.platforms[plat] : null; if (!info) return;
+    const conn = studioConn(plat) || {}; const pub = studioPublished(m, plat);
+    const connOk = !!(conn.configured && conn.implemented !== false);
+    const available = !!(info.ready && connOk && !pub); if (available) any = true;
+    let reason = '';
+    if (!info.ready) reason = info.reason || 'файл не готов к загрузке';
+    else if (!connOk) reason = 'площадка не подключена в Студии (раздел «Подключения»)';
+    const tag = pub ? '<span class="studio-file-tag pub">✓ уже опубликовано ' + esc(studioWhen(pub.publishedAt)) + '</span>' : (available ? '<span class="studio-file-tag ok">готово к загрузке</span>' : '<span class="studio-file-tag warn">недоступно</span>');
+    rows += '<label class="studio-pick' + (available ? '' : ' disabled') + '"><input type="checkbox" data-studio-platform value="' + attr(plat) + '"' + (available ? ' checked' : ' disabled') + '><span class="studio-pick-body"><span class="studio-pick-top"><b>' + esc(studioLabel(plat)) + '</b>' + tag + '</span><span class="studio-pick-account">' + esc(conn.accountLabel || '—') + ' → ' + esc(conn.targetLabel || conn.accountLabel || '—') + '</span>' + (info.title ? '<span class="studio-pick-title">' + esc(info.title) + '</span>' : '') + '<span class="studio-pick-meta">' + esc(info.sizeMb || 0) + ' МБ' + (info.duration ? ' · ' + esc(studioDur(info.duration)) : '') + ' · подпись ' + esc(String((info.caption || '').length)) + ' зн.</span><code class="studio-path">' + esc(info.path || '') + '</code>' + (pub && pub.url ? '<a class="studio-pub-link" href="' + attr(pub.url) + '" target="_blank" rel="noopener">Открыть публикацию ↗</a>' : '') + (reason ? '<span class="studio-reason">' + esc(reason) + '</span>' : '') + '</span></label>';
+  });
+  let actions = '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Отмена</button>';
+  if (any) actions += '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish-confirm" data-ready-id="' + attr(m.id) + '">' + ic('send') + ' Опубликовать сейчас →</button>';
+  const kindLabel = m.kind === 'film' ? 'Фильм «История одного забега»' : (m.id === 'reel-4rules' ? 'Ролик «4 правила выживания»' : (m.series || (m.kind === 'reel' ? 'Ролик' : 'Готовый материал')));
+  const body = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(kindLabel) + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div><div class="studio-alert warn"><b>Это реальная публикация.</b> Отметь площадки, проверь путь к файлу и заголовок. После подтверждения Студия сама загрузит указанный файл, а ссылка и статус вернутся сюда.</div><div class="studio-pick-list">' + rows + '</div><div class="studio-publish-note">Для Telegram большие файлы берутся из заранее подготовленной компактной копии (путь указан выше), для VK — оригинальный мастер. YouTube и Instagram пока через пакет вручную.</div>';
+  studioSetModal(studioModalShell('Опубликовать материал', 'Проверь площадки и файлы перед отправкой.', body, actions));
+}
+function studioShowPublishProgress(m, chosen) {
+  const rows = chosen.map(function (plat) {
+    const info = (m.platforms && m.platforms[plat]) || {};
+    return '<div class="studio-progress-row"><span class="studio-pf">' + esc(studioLabel(plat)) + '</span><div><b>' + esc(info.title || m.title || '') + '</b><code class="studio-path">' + esc(info.path || '') + '</code></div></div>';
+  }).join('');
+  studioSetModal(studioModalShell('Публикуем…', esc(m.title || ''), '<div class="studio-progress"><span class="studio-spinner"></span><div><b>Загружаю видео и публикую</b><p>Не закрывай вкладку. Большой ролик может загружаться несколько минут; ссылки и статус появятся в результате.</p></div></div><div class="studio-progress-list">' + rows + '</div>', ''));
+}
+function studioApplyPublishResult(m, pubs) {
+  pubs = pubs || [];
+  if (m.kind === 'film') {
+    const part = getFilmParts().find(function (x) { return ('film-' + x.n) === m.id; });
+    if (part) {
+      const patch = {};
+      pubs.forEach(function (p) { if (p.status === 'published' && (p.platform === 'telegram' || p.platform === 'vk')) patch[p.platform] = true; });
+      if (Object.keys(patch).length) setFilmState(part.id, patch);
+    }
+  }
+  const okCount = pubs.filter(function (p) { return p.status === 'published'; }).length;
+  const failCount = pubs.filter(function (p) { return p.status !== 'published'; }).length;
+  const allOk = pubs.length > 0 && failCount === 0;
+  if (m.planId) {
+    const it = allCalendar().find(function (x) { return x.id === m.planId; });
+    if (it) {
+      if (allOk) { const url = (pubs.find(function (p) { return p.externalUrl; }) || {}).externalUrl || ''; setCalState(it.id, { stage: 'published', url: url || calState(it).url || '' }); }
+      else if (okCount > 0 && calState(it).stage !== 'published') setCalState(it.id, { stage: 'ready' });
+    }
+  }
+  logActivity((allOk ? 'Опубликовано через Студию: «' : 'Публикация через Студию (частично / ошибка): «') + (m.title || m.id) + '» — ' + pubs.map(function (p) { return studioLabel(p.platform) + ': ' + p.status; }).join(', '), 'status');
+  saveState();
+}
+function studioShowPublishResult(m, pubs) {
+  pubs = pubs || []; let rows = ''; let okCount = 0; let failCount = 0;
+  pubs.forEach(function (p) {
+    const ok = p.status === 'published'; if (ok) okCount++; else failCount++;
+    rows += '<div class="studio-result ' + (ok ? 'ok' : 'bad') + '"><div class="studio-result-head"><span class="studio-pf">' + esc(studioLabel(p.platform)) + '</span><span class="pill ' + (ok ? 'pill-green' : 'pill-red') + '">' + (ok ? '✓ опубликовано' : 'ошибка') + '</span>' + (p.alreadyPublished ? '<span class="studio-file-tag pub">уже было опубликовано</span>' : '') + '</div><div class="studio-result-title">' + esc(p.title || m.title || '') + '</div><div class="studio-result-msg">' + esc(p.statusMessage || '') + '</div>' + (ok && p.externalUrl ? '<a class="btn btn-soft btn-sm" href="' + attr(p.externalUrl) + '" target="_blank" rel="noopener">Открыть публикацию ↗</a>' : '') + (p.sourcePath ? '<code class="studio-path">' + esc(p.sourcePath) + '</code>' : '') + '</div>';
+  });
+  const title = failCount ? (okCount ? 'Опубликовано частично' : 'Публикация не удалась') : 'Опубликовано ✓';
+  const subtitle = failCount ? 'Не все площадки приняли публикацию: подробности ниже. Успешные ссылки уже сохранены.' : 'Ссылки и время сохранены; статус плана и отметки обновлены.';
+  let actions = '';
+  if (failCount) actions += '<button class="btn btn-soft btn-sm" type="button" data-action="studio-publish" data-ready-id="' + attr(m.id) + '">Повторить доступные</button>';
+  actions += '<button class="btn btn-primary btn-sm" type="button" data-action="close-modal">Готово</button>';
+  studioSetModal(studioModalShell(title, esc(subtitle), '<div class="studio-results">' + rows + '</div>' + (failCount ? '<div class="studio-publish-note">Неудавшиеся попытки остались в очереди Студии — там тоже можно повторить отправку.</div>' : ''), actions));
+}
+function studioShowPublishError(m, msg) {
+  const body = '<div class="studio-alert bad"><b>Запрос не завершён</b><p>' + esc(msg) + '</p><p>Если ошибка про подключение — проверь «Подключения» в Студии. Если отправка уже могла начаться, проверь площадку перед повтором, чтобы не создать дубль.</p></div>';
+  const actions = '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="' + attr(m.id) + '">Повторить</button>';
+  studioSetModal(studioModalShell('Публикация не запущена', 'Локальный мост вернул ошибку.', body, actions));
+}
+async function studioPublishConfirm(readyId) {
+  if (studioPublishBusy) return;
+  const m = studioMaterial(readyId); if (!m) return;
+  const chosen = $$('#modal-root [data-studio-platform]:checked').map(function (x) { return x.value; }).filter(function (p) { return studioReadyPlatform(m, p) && !studioPublished(m, p); });
+  if (!chosen.length) { toast('Отметь хотя бы одну доступную площадку', 'error'); return; }
+  studioPublishBusy = true;
+  studioShowPublishProgress(m, chosen);
+  try {
+    const res = await studioFetch('/api/materials/' + encodeURIComponent(readyId) + '/publish', { method: 'POST', body: { platforms: chosen, confirm: true } });
+    const pubs = (res && res.publications) || [];
+    studioApplyPublishResult(m, pubs);
+    try { await studioRefresh(true); } catch (e) {}
+    studioShowPublishResult(m, pubs);
+  } catch (e) {
+    studioShowPublishError(m, studioErrorHuman(e));
+  } finally { studioPublishBusy = false; }
+}
+
+
 const ICON_PATHS = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   send: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/>',
@@ -295,6 +519,7 @@ async function enterApp(parsed, fromStored) {
   renderView();
   $$('.gate-main input, .gate-submit').forEach(el => { el.disabled = false; });
   hydrateFromIDB();
+  setTimeout(function () { if (currentView === 'publications') studioRefresh(false); }, 60);
 }
 function lockApp() {
   data = null; vaultObj = null; searchIndexCache = null;
@@ -789,7 +1014,7 @@ function renderChrome() {
 }
 function navigate(view) {
   if (!VIEW_META[view]) view = 'overview';
-  if (location.hash === '#/' + view) { currentView = view; renderView(); updateNavActive(); window.scrollTo(0, 0); }
+  if (location.hash === '#/' + view) { currentView = view; renderView(); updateNavActive(); window.scrollTo(0, 0); if (currentView === 'publications') studioRefresh(false); }
   else location.hash = '#/' + view;
   $('#app').classList.remove('sidebar-open');
 }
@@ -802,6 +1027,7 @@ function handleHash() {
   renderView();
   updateNavActive();
   window.scrollTo(0, 0);
+  if (currentView === 'publications') studioRefresh(false);
 }
 function rerender(keepScroll) {
   if (!data) return;
@@ -1139,6 +1365,7 @@ function filmCard(part) {
       <div class="film-platforms">${plats}</div>
       <div class="film-paths">${pathRow('Вертикаль', part.verticalPath)}${pathRow('Горизонт', part.horizontalPath)}</div>
       <div class="film-actions">
+${studioMaterial('film-' + part.n) ? '<button class="btn btn-primary" type="button" data-action="studio-publish" data-ready-id="film-' + attr(part.n) + '">' + ic('send') + ' Опубликовать</button>' : ''}
         <button class="btn btn-soft" type="button" data-action="open-film" data-film-id="${esc(part.id)}">${ic('file')} Подписи и файлы</button>
         <span class="film-count">${cnt}/4 площадок</span>
       </div>
@@ -1188,6 +1415,7 @@ function viewPublications() {
   const rpCaps = (data.publicationCaptions && data.publicationCaptions.reels_4rules) || {};
   const rpPlats = FILM_PLATFORMS.filter(p => normCap(rpCaps[p.id]));
   return `
+  ${studioTodayPanelHtml()}
   <section class="section">
     <div class="sec-head">
       <div><div class="eyebrow">ГЛАВНЫЙ КОНТЕНТ</div><h2>Фильм «История одного забега»</h2><p>${filmParts.length} части · вертикальные и горизонтальные нарезки · подписи и UTM из релиз-кита. Отмечай площадки по мере публикации.</p></div>
@@ -1202,7 +1430,7 @@ function viewPublications() {
         <h3>Ролик «4 правила выживания» — подписи по площадкам</h3>
         <p>Для ролика (29,75 с · 1080×1920 · 60 fps · 54,35 МБ) — отдельные подписи для Instagram, VK, YouTube и Telegram: разные тексты, ссылки с UTM и рекомендации по файлу. В Instagram — ссылка в шапке, в остальных — прямая ссылка.</p>
       </div>
-      <div class="reel-caps-actions">${rpPlats.map(p => '<button class="btn btn-soft btn-sm" type="button" data-action="open-reel-captions" data-platform="' + p.id + '">' + esc(CAP_PLATFORM_LABELS[p.id]) + ' ' + ic('copy') + '</button>').join('')}</div>
+      <div class="reel-caps-actions">${studioMaterial('reel-4rules') ? '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="reel-4rules">' + ic('send') + ' Опубликовать ролик</button>' : ''}${rpPlats.map(p => '<button class="btn btn-soft btn-sm" type="button" data-action="open-reel-captions" data-platform="' + p.id + '">' + esc(CAP_PLATFORM_LABELS[p.id]) + ' ' + ic('copy') + '</button>').join('')}</div>
     </div>
   </section>` : ''}
   <section class="section" id="calendar">
@@ -1980,7 +2208,7 @@ function openFilmModal(id) {
         <div class="detail-item"><div class="detail-label">Важно</div><div class="detail-value">В описаниях фильма писать «анимационный фильм», а не «реальный геймплей». Реальный геймплей — отдельный ролик 33 секунды и ролик «4 правила» от 23.12.2026. Не обещать установки, обзоры и фичеринг; бюджет 0 ₽.</div></div>
       </div>
     </div>
-    <div class="drawer-foot"><button class="btn btn-ghost btn-sm" type="button" data-action="edit-collection" data-kind="filmParts" data-id="${attr(part.id)}">${ic('edit')} Редактировать часть</button><span style="flex:1"></span><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="close-modal">${ic('check')} Готово</button></div>
+    <div class="drawer-foot"><button class="btn btn-ghost btn-sm" type="button" data-action="edit-collection" data-kind="filmParts" data-id="${attr(part.id)}">${ic('edit')} Редактировать часть</button>${studioMaterial('film-' + part.n) ? '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="film-' + attr(part.n) + '">' + ic('send') + ' Опубликовать</button>' : ''}<span style="flex:1"></span><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="close-modal">${ic('check')} Готово</button></div>
   </aside></div>`;
   $('#modal-root').innerHTML = html; updateBodyLock();
 }
@@ -2005,7 +2233,7 @@ function openReelCaptionsModal(platform) {
       ${body}
       <div class="platform-file"><b>Мастер для всех площадок:</b> 04_Content/media/reels/SZR_vertical_1080x1920_pravila_real.mp4 — только вертикаль 1080×1920, 60 fps, 54,35 МБ, реальный геймплей.<br><b>Обложка:</b> SZR_vertical_cover_1080x1920_real.jpg · <b>Постер:</b> SZR_vertical_poster_frame_1080x1920_real.jpg<br><b>Фактчек:</b> доступны 3 героя, ещё 3 — скоро; 2 режима; 6 предметов снаряжения; 5 навыков в Ангаре; есть реклама с вознаграждением и внутриигровые покупки. Не писать «без рекламы» и «офлайн».</div>
     </div>
-    <div class="modal-actions form-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="close-modal">${ic('check')} Готово</button></div>
+    <div class="modal-actions form-actions">${studioMaterial('reel-4rules') ? '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="reel-4rules">' + ic('send') + ' Опубликовать ролик</button>' : ''}<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="close-modal">${ic('check')} Готово</button></div>
   </div></div>`;
   $('#modal-root').innerHTML = html; updateBodyLock();
 }
@@ -2264,6 +2492,9 @@ function handleClick(e) {
   if (actEl) {
     e.preventDefault(); const act = actEl.dataset.action;
     if (act === 'close-modal') { closeModalInternal(); return; }
+    if (act === 'studio-refresh') { studioRefresh(true); return; }
+    if (act === 'studio-publish') { studioOpenPublish(actEl.dataset.readyId); return; }
+    if (act === 'studio-publish-confirm') { studioPublishConfirm(actEl.dataset.readyId); return; }
     if (act === 'new-note') { createNote(); return; }
     if (act === 'open-film') { openFilmModal(actEl.dataset.filmId); return; }
     if (act === 'film-platform-tab') { activeFilmPlatform = actEl.dataset.platform || 'youtube'; if (activeFilmId) openFilmModal(activeFilmId); return; }
@@ -2376,6 +2607,7 @@ function handleInput(e) {
 }
 function handleChange(e) {
   const t = e.target; if (!(t instanceof Element)) return;
+  if (t.matches('[data-studio-platform]')) { const root = $('#modal-root'); const btn = root && root.querySelector('[data-action="studio-publish-confirm"]'); if (btn) btn.disabled = !$$('#modal-root [data-studio-platform]:checked').some(function (x) { return !x.disabled; }); return; }
   if (t.matches('[data-check-id]')) { setChecked(t.dataset.checkId, t.checked); rerender(true); return; }
   if (t.matches('[data-calendar-stage]')) {
     const id = t.dataset.calendarStage; const it = allCalendar().find(x => x.id === id); setCalState(id, { stage: t.value }); if (it) { logActivity('Публикация: «' + it.title + '» → ' + ((STAGES[t.value] || { label: t.value }).label), 'status'); saveState(); } rerender(true); toast('Статус: ' + (STAGES[t.value] || STAGES.planned).label); return;

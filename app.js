@@ -263,12 +263,18 @@ function studioDraftSet(mid, plat, key, val) {
   if (!studioDrafts[mid][plat]) studioDrafts[mid][plat] = {};
   studioDrafts[mid][plat][key] = val;
 }
+function studioMediaUrl(u) {
+  const s = String(u || '');
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return STUDIO_BASE + (s.charAt(0) === '/' ? s : '/' + s);
+}
 function studioCoverPreviewUrl(m, plat, edit, pubCard) {
-  if (edit.coverUrl) return edit.coverUrl;
+  if (edit.coverUrl) return studioMediaUrl(edit.coverUrl);
   if (!edit.coverPath) return '';
   const idx = (m.covers || []).findIndex(function (c) { return c.path === edit.coverPath; });
-  if (idx >= 0) return '/api/materials/' + encodeURIComponent(m.id) + '/covers/' + idx;
-  if (pubCard && pubCard.coverPath === edit.coverPath && pubCard.coverUrl) return pubCard.coverUrl;
+  if (idx >= 0) return studioMediaUrl('/api/materials/' + encodeURIComponent(m.id) + '/covers/' + idx);
+  if (pubCard && pubCard.coverPath === edit.coverPath && pubCard.coverUrl) return studioMediaUrl(pubCard.coverUrl);
   return '';
 }
 function studioShowPublishModal(m) {
@@ -290,7 +296,7 @@ function studioShowPublishModal(m) {
     let coverHtml = '';
     (m.covers || []).forEach(function (c, i) {
       const sel = (edit.coverPath === c.path) || (!edit.coverPath && i === 0);
-      coverHtml += '<label style="display:flex;flex-direction:column;align-items:center;width:84px;font-size:9px;text-align:center;gap:3px;cursor:pointer"><input type="radio" name="studio-cover-' + attr(m.id + '-' + plat) + '" value="' + attr(c.path) + '" data-studio-cover data-ready-id="' + attr(m.id) + '" data-platform="' + attr(plat) + '"' + (sel ? ' checked' : '') + ' style="width:auto"><img src="/api/materials/' + encodeURIComponent(m.id) + '/covers/' + i + '" alt="' + attr(c.label) + '" style="width:78px;height:104px;object-fit:cover;border-radius:8px;border:1px solid var(--line);background:#111"><span>' + esc(c.label) + '</span></label>';
+      coverHtml += '<label style="display:flex;flex-direction:column;align-items:center;width:98px;font-size:10px;text-align:center;gap:3px;cursor:pointer"><input type="radio" name="studio-cover-' + attr(m.id + '-' + plat) + '" value="' + attr(c.path) + '" data-studio-cover data-ready-id="' + attr(m.id) + '" data-platform="' + attr(plat) + '"' + (sel ? ' checked' : '') + ' style="width:auto"><img src="' + attr(studioMediaUrl('/api/materials/' + encodeURIComponent(m.id) + '/covers/' + i)) + '" alt="' + attr(c.label) + '" style="width:92px;height:122px;object-fit:cover;border-radius:8px;border:1px solid var(--line);background:#111"><span>' + esc(c.label) + '</span></label>';
     });
     const preview = studioCoverPreviewUrl(m, plat, edit, pubCard);
     rows += '<div class="studio-pick' + (available ? '' : ' disabled') + '">' +
@@ -309,7 +315,7 @@ function studioShowPublishModal(m) {
           '<label class="field"><span>Подпись</span><textarea class="form-input" rows="4" data-studio-edit="caption" data-studio-edit-platform="' + attr(plat) + '" data-ready-id="' + attr(m.id) + '">' + esc(edit.caption) + '</textarea></label>' +
           '<div class="field-row"><label class="field"><span>Хэштеги (через пробел)</span><input class="form-input" type="text" data-studio-edit="hashtags" data-studio-edit-platform="' + attr(plat) + '" data-ready-id="' + attr(m.id) + '" value="' + attr(edit.hashtags) + '"></label><label class="field"><span>Ссылка / CTA</span><input class="form-input" type="text" data-studio-edit="link" data-studio-edit-platform="' + attr(plat) + '" data-ready-id="' + attr(m.id) + '" value="' + attr(edit.link) + '"></label></div>' +
           '<div class="field"><span>Обложка</span><div style="display:flex;gap:8px;flex-wrap:wrap">' + coverHtml + '</div>' +
-          '<div style="display:flex;gap:10px;align-items:flex-start;margin-top:8px"><img id="studio-cover-preview-' + attr(plat) + '" src="' + attr(preview) + '" alt="Обложка" style="width:72px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--line);background:#111" onerror="this.style.visibility=\'hidden\'"><label style="font-size:10px;color:var(--muted)">Загрузить свою обложку<input type="file" accept="image/jpeg,image/png,image/webp" data-studio-cover-file data-ready-id="' + attr(m.id) + '" data-platform="' + attr(plat) + '" style="display:block;margin-top:4px;max-width:210px;font-size:10px"></label></div></div>' +
+          '<div style="display:flex;gap:12px;align-items:center;margin-top:10px;flex-wrap:wrap"><img id="studio-cover-preview-' + attr(plat) + '" src="' + attr(preview) + '" alt="Обложка" style="width:92px;height:122px;object-fit:cover;border-radius:8px;border:1px solid var(--line);background:#111" onerror="this.style.visibility=\'hidden\'"><div style="display:flex;flex-direction:column;gap:5px;align-items:flex-start"><input id="studio-cover-file-' + attr(plat) + '" type="file" accept="image/jpeg,image/png,image/webp" data-studio-cover-file data-ready-id="' + attr(m.id) + '" data-platform="' + attr(plat) + '" style="display:none"><label for="studio-cover-file-' + attr(plat) + '" class="btn btn-soft btn-sm" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px;margin:0">' + ic('upload') + ' Загрузить обложку</label><span style="font-size:10px;color:var(--muted)">JPG / PNG / WebP · до 10 МБ</span></div></div></div>' +
         '</details>' +
       '</div></div>';
   });
@@ -429,7 +435,7 @@ async function studioUploadCover(input) {
     studioDraftSet(readyId, plat, 'coverPath', r.path || '');
     studioDraftSet(readyId, plat, 'coverUrl', r.url || '');
     $$('#modal-root [data-studio-cover][data-platform="' + plat + '"]').forEach(function (x) { x.checked = false; });
-    const img = document.getElementById('studio-cover-preview-' + plat); if (img && r.url) { img.style.visibility = 'visible'; img.src = r.url + '?t=' + Date.now(); }
+    const img = document.getElementById('studio-cover-preview-' + plat); if (img && r.url) { img.style.visibility = 'visible'; img.src = studioMediaUrl(r.url) + '?t=' + Date.now(); }
     toast('Обложка загружена — она будет использована при публикации', 'ok', 4000);
   } catch (e) { toast('Не удалось загрузить обложку: ' + studioErrorHuman(e), 'error', 6000); }
   input.value = '';
@@ -2844,7 +2850,7 @@ function handleChange(e) {
     studioDraftSet(rid, plat, 'coverPath', t.value); studioDraftSet(rid, plat, 'coverUrl', '');
     const m = studioMaterial(rid); const idx = m && (m.covers || []).findIndex(function (c) { return c.path === t.value; });
     const img = document.getElementById('studio-cover-preview-' + plat);
-    if (img && idx >= 0) { img.style.visibility = 'visible'; img.src = '/api/materials/' + encodeURIComponent(rid) + '/covers/' + idx; }
+    if (img && idx >= 0) { img.style.visibility = 'visible'; img.src = studioMediaUrl('/api/materials/' + encodeURIComponent(rid) + '/covers/' + idx); }
     return;
   }
   if (t.matches('[data-studio-cover-file]')) { studioUploadCover(t); return; }

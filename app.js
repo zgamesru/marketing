@@ -24,10 +24,10 @@ function studioConn(plat) {
   const list = (studioReady.data && studioReady.data.connections) || [];
   return list.find(function (c) { return c.platform === plat; }) || null;
 }
-function studioConnReady(plat) { const c = studioConn(plat) || {}; return !!(c.configured && c.implemented !== false); }
+function studioConnReady(plat) { const c = studioConn(plat) || {}; return !!(c.configured && c.implemented !== false && c.verified !== false); }
 function studioReadyPlatform(m, plat) {
   const info = m && m.platforms ? m.platforms[plat] : null; const c = studioConn(plat) || {};
-  return !!(info && info.ready && c.configured && c.implemented !== false);
+  return !!(info && info.ready && c.configured && c.implemented !== false && c.verified !== false);
 }
 function studioPublished(m, plat) { return (m && m.published && m.published[plat]) || null; }
 function studioMaterial(id) {
@@ -72,6 +72,7 @@ async function studioRefresh(force) {
       const j = await studioFetch('/api/workdesk/ready');
       if (!j || !Array.isArray(j.materials)) throw new Error('Неожиданный ответ локального моста');
       studioReady.data = j; studioReady.state = 'ok'; studioReady.error = ''; studioReady.loadedAt = Date.now();
+      try { studioReconcilePlanStages(); } catch (e) {}
     } catch (e) {
       studioReady.state = 'error'; studioReady.error = studioErrorHuman(e);
     } finally {
@@ -85,7 +86,7 @@ async function studioRefresh(force) {
 }
 function studioConnChip(plat) {
   const c = studioConn(plat) || {}; const ok = studioConnReady(plat);
-  const text = ok ? (c.targetLabel || c.accountLabel || 'подключено') : 'не подключена';
+  const text = ok ? (c.targetLabel || c.accountLabel || 'подключено') : (c.configured ? 'не прошла проверку' : 'не подключена');
   return '<span class="studio-conn ' + (ok ? 'ok' : 'off') + '"><i></i>' + esc(studioLabel(plat)) + ' · ' + esc(text) + '</span>';
 }
 function studioBridgeHtml() {
@@ -101,6 +102,44 @@ function studioReadyPathsHtml(m) {
     const tag = pub ? '<span class="studio-file-tag pub">✓ опубликовано ' + esc(studioWhen(pub.publishedAt)) + '</span>' : (info.ready ? '<span class="studio-file-tag ok">' + (info.preparedCopy ? 'компактная копия' : 'готов к загрузке') + '</span>' : '<span class="studio-file-tag warn">нужна подготовка</span>');
     return '<div class="studio-file-row"><div class="studio-file-top"><b>' + esc(studioLabel(plat)) + '</b><span>' + esc(info.sizeMb || 0) + ' МБ' + (info.duration ? ' · ' + esc(studioDur(info.duration)) : '') + '</span>' + tag + '</div><code class="studio-path">' + esc(info.path || '') + '</code>' + (info.ready ? '' : '<div class="studio-reason">' + esc(info.reason || '') + '</div>') + (pub && pub.url ? '<a class="studio-pub-link" href="' + attr(pub.url) + '" target="_blank" rel="noopener">Открыть публикацию ↗</a>' : '') + '</div>';
   }).join('');
+}
+function studioPublishedLocalDay(iso) {
+  const d = new Date(iso); if (isNaN(d)) return '';
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function studioTodayPublishedHtml(items) {
+  if (studioReady.state !== 'ok') return '';
+  const mats = (studioReady.data && studioReady.data.materials) || [];
+  const todayIds = {}; (items || []).forEach(function (x) { todayIds[x.id] = true; });
+  const tk = todayKey(); const rows = [];
+  mats.forEach(function (m) {
+    if (m.planId && todayIds[m.planId]) return;
+    const pub = m.published || {};
+    Object.keys(pub).forEach(function (plat) {
+      const p = pub[plat]; if (!p || !p.publishedAt || studioPublishedLocalDay(p.publishedAt) !== tk) return;
+      const d = new Date(p.publishedAt); const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      const kindText = m.kind === 'film' ? 'Фильм «История одного забега»' : (m.kind === 'reel' ? 'Ролик' : (m.series || 'Готовый материал'));
+      rows.push('<article class="studio-today-pub"><div class="studio-today-pub-main"><span class="pill pill-green">' + ic('check') + ' ' + esc(studioLabel(plat)) + ' · ' + esc(hm) + '</span><h3>' + esc(m.title || m.id) + '</h3><div class="studio-today-meta"><span>' + esc(kindText) + '</span></div></div>' + (p.url ? '<a class="studio-pub-link" href="' + attr(p.url) + '" target="_blank" rel="noopener">Открыть публикацию ↗</a>' : '') + '</article>');
+    });
+  });
+  if (!rows.length) return '';
+  return '<div class="studio-today-published"><div class="studio-today-published-head"><span class="eyebrow">ОПУБЛИКОВАНО СЕГОДНЯ</span><span class="studio-hint">Из локальной Студии · ссылки и время</span></div><div class="studio-today-pub-list">' + rows.join('') + '</div></div>';
+}
+function studioReconcilePlanStages() {
+  const cat = studioReady.data; if (!cat || !Array.isArray(cat.materials)) return false;
+  let changed = false;
+  cat.materials.forEach(function (m) {
+    if (!m.planId) return;
+    const it = allCalendar().find(function (x) { return x.id === m.planId; }); if (!it) return;
+    const cs = calState(it); if (cs.stage === 'ready' || cs.stage === 'published' || cs.stage === 'skipped') return;
+    const pubCount = Object.keys(m.published || {}).length;
+    if (!studioHasAvailable(m) && !pubCount) return;
+    setCalState(it.id, { stage: 'ready' });
+    logActivity('Материал подготовлен: «' + (it.title || it.id) + '» → Готово к публикации', 'status');
+    changed = true;
+  });
+  if (changed) saveState();
+  return changed;
 }
 function studioTodayPanelHtml() {
   const tk = todayKey();
@@ -126,7 +165,7 @@ function studioTodayPanelHtml() {
       return '<article class="studio-today-item' + (isPub ? ' published' : '') + '"><div class="studio-today-head"><div class="studio-today-time"><b>' + esc(it.timeMsk || '—') + '</b><span>МСК</span></div><div class="studio-today-main"><div class="studio-today-top"><span class="eyebrow">' + esc(it.type || 'Публикация') + ' · ' + esc(it.id) + '</span><span class="pill ' + (isPub ? 'pill-green' : 'pill-cream') + '">' + esc(stLabel) + '</span></div><h3>' + esc(it.title || '—') + '</h3><div class="studio-today-meta"><span>' + esc(planPlats || 'площадки не указаны') + '</span>' + (st.url ? '<a href="' + attr(st.url) + '" target="_blank" rel="noopener">открыть публикацию ↗</a>' : '') + '</div></div></div>' + action + '</article>';
     }).join('') + '</div>';
   }
-  return '<section class="section studio-today-section" id="today-publish"><div class="sec-head"><div><div class="eyebrow">ПЛАН НА СЕГОДНЯ · ' + esc(tk) + '</div><h2>Что публикуем сегодня</h2><p>Сначала сверься с планом. Где материал готов — рядом путь к файлу и кнопка «Опубликовать…»; где не готов — напиши в чат, я подготовлю и загружу.</p></div><div class="sec-side"><span class="pill">' + items.length + ' в плане</span></div></div>' + studioBridgeHtml() + body + '</section>';
+  return '<section class="section studio-today-section" id="today-publish"><div class="sec-head"><div><div class="eyebrow">ПЛАН НА СЕГОДНЯ · ' + esc(tk) + '</div><h2>Что публикуем сегодня</h2><p>Сначала сверься с планом. Где материал готов — рядом путь к файлу и кнопка «Опубликовать…»; где не готов — напиши в чат, я подготовлю и загружу.</p></div><div class="sec-side"><span class="pill">' + items.length + ' в плане</span></div></div>' + studioBridgeHtml() + body + studioTodayPublishedHtml(items) + '</section>';
 }
 function studioSetModal(html) { const root = $('#modal-root'); if (root) root.innerHTML = html; updateBodyLock(); }
 function studioModalShell(title, subtitle, bodyHtml, actionsHtml) {
@@ -156,11 +195,11 @@ function studioShowPublishModal(m) {
   STUDIO_ORDER.forEach(function (plat) {
     const info = m.platforms ? m.platforms[plat] : null; if (!info) return;
     const conn = studioConn(plat) || {}; const pub = studioPublished(m, plat);
-    const connOk = !!(conn.configured && conn.implemented !== false);
+    const connOk = !!(conn.configured && conn.implemented !== false && conn.verified !== false);
     const available = !!(info.ready && connOk && !pub); if (available) any = true;
     let reason = '';
     if (!info.ready) reason = info.reason || 'файл не готов к загрузке';
-    else if (!connOk) reason = 'площадка не подключена в Студии (раздел «Подключения»)';
+    else if (!connOk) reason = (conn.verifyError ? ('проверка не пройдена: ' + conn.verifyError) : (conn.configured ? 'подключение не проверено — открой Студию → «Подключения» и нажми «Проверить снова»' : 'площадка не подключена в Студии (раздел «Подключения»)'));
     const tag = pub ? '<span class="studio-file-tag pub">✓ уже опубликовано ' + esc(studioWhen(pub.publishedAt)) + '</span>' : (available ? '<span class="studio-file-tag ok">готово к загрузке</span>' : '<span class="studio-file-tag warn">недоступно</span>');
     rows += '<label class="studio-pick' + (available ? '' : ' disabled') + '"><input type="checkbox" data-studio-platform value="' + attr(plat) + '"' + (available ? ' checked' : ' disabled') + '><span class="studio-pick-body"><span class="studio-pick-top"><b>' + esc(studioLabel(plat)) + '</b>' + tag + '</span><span class="studio-pick-account">' + esc(conn.accountLabel || '—') + ' → ' + esc(conn.targetLabel || conn.accountLabel || '—') + '</span>' + (info.title ? '<span class="studio-pick-title">' + esc(info.title) + '</span>' : '') + '<span class="studio-pick-meta">' + esc(info.sizeMb || 0) + ' МБ' + (info.duration ? ' · ' + esc(studioDur(info.duration)) : '') + ' · подпись ' + esc(String((info.caption || '').length)) + ' зн.</span><code class="studio-path">' + esc(info.path || '') + '</code>' + (pub && pub.url ? '<a class="studio-pub-link" href="' + attr(pub.url) + '" target="_blank" rel="noopener">Открыть публикацию ↗</a>' : '') + (reason ? '<span class="studio-reason">' + esc(reason) + '</span>' : '') + '</span></label>';
   });

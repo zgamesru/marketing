@@ -278,19 +278,21 @@ function studioCoverPreviewUrl(m, plat, edit, pubCard) {
   return '';
 }
 function studioShowPublishModal(m) {
-  let rows = ''; let any = false; let hasAvailable = false;
+  let rows = ''; let any = false; let hasSelectable = false;
   STUDIO_ORDER.forEach(function (plat) {
     const info = m.platforms ? m.platforms[plat] : null; if (!info) return;
     const conn = studioConn(plat) || {}; const pub = studioPublished(m, plat); const pubCard = (m.publicationCards || {})[plat] || null;
     const connOk = !!(conn.configured && conn.implemented !== false && conn.verified !== false);
-    const available = !!(info.ready && connOk); if (available) hasAvailable = true;
+    const available = !!(info.ready && connOk);
+    const selectable = !!(available && !pub); if (selectable) hasSelectable = true;
+    const dimmed = !available || !!pub;
     const edit = studioDraftGet(m, plat);
-    const checked = !!(available && (edit.checked !== undefined ? edit.checked : true));
-    if (available && checked && !pub) any = true;
+    const checked = !!(selectable && (edit.checked !== undefined ? edit.checked : true));
+    if (selectable && checked) any = true;
     let reason = '';
     if (!info.ready) reason = info.reason || 'файл не готов к загрузке';
     else if (!connOk) reason = (conn.verifyError ? ('проверка не пройдена: ' + conn.verifyError) : (conn.configured ? 'подключение не проверено — открой Студию → «Подключения» и нажми «Проверить снова»' : 'площадка не подключена в Студии (раздел «Подключения»)'));
-    else if (pub) reason = 'Уже опубликовано — снимите галку, чтобы снять отметку и разрешить повторную публикацию.';
+    else if (pub) reason = 'Уже опубликовано. Чтобы изменить статус, нажмите отдельную кнопку «Снять отметку «Опубликовано»» ниже.';
     const tag = pub ? '<span class="studio-file-tag pub">✓ уже опубликовано ' + esc(studioWhen(pub.publishedAt)) + '</span>' : (available ? '<span class="studio-file-tag ok">готово к загрузке</span>' : '<span class="studio-file-tag warn">недоступно</span>');
     const cid = 'studio-pick-' + m.id + '-' + plat;
     let coverHtml = '';
@@ -299,16 +301,17 @@ function studioShowPublishModal(m) {
       coverHtml += '<label style="display:flex;flex-direction:column;align-items:center;width:98px;font-size:10px;text-align:center;gap:3px;cursor:pointer"><input type="radio" name="studio-cover-' + attr(m.id + '-' + plat) + '" value="' + attr(c.path) + '" data-studio-cover data-ready-id="' + attr(m.id) + '" data-platform="' + attr(plat) + '"' + (sel ? ' checked' : '') + ' style="width:auto"><img src="' + attr(studioMediaUrl('/api/materials/' + encodeURIComponent(m.id) + '/covers/' + i)) + '" alt="' + attr(c.label) + '" style="width:92px;height:122px;object-fit:cover;border-radius:8px;border:1px solid var(--line);background:#111"><span>' + esc(c.label) + '</span></label>';
     });
     const preview = studioCoverPreviewUrl(m, plat, edit, pubCard);
-    rows += '<div class="studio-pick' + (available ? '' : ' disabled') + '">' +
-      '<input type="checkbox" id="' + cid + '" data-studio-platform value="' + attr(plat) + '" data-ready-id="' + attr(m.id) + '" data-studio-published="' + (pub ? '1' : '0') + '"' + (available ? (checked ? ' checked' : '') : ' disabled') + '>' +
+    rows += '<div class="studio-pick' + (dimmed ? ' disabled' : '') + '">' +
+      '<input type="checkbox" id="' + cid + '" data-studio-platform value="' + attr(plat) + '" data-ready-id="' + attr(m.id) + '" data-studio-published="' + (pub ? '1' : '0') + '"' + (pub ? ' checked disabled' : (selectable ? (checked ? ' checked' : '') : ' disabled')) + '>' +
       '<div class="studio-pick-body">' +
-        '<label for="' + cid + '" class="studio-pick-top" style="cursor:pointer"><b>' + esc(studioLabel(plat)) + '</b>' + tag + '</label>' +
+        '<label for="' + cid + '" class="studio-pick-top" style="cursor:' + (dimmed ? 'default' : 'pointer') + '"><b>' + esc(studioLabel(plat)) + '</b>' + tag + '</label>' +
         '<span class="studio-pick-account">' + esc(conn.accountLabel || '—') + ' → ' + esc(conn.targetLabel || conn.accountLabel || '—') + '</span>' +
         (info.title ? '<span class="studio-pick-title">' + esc(edit.title || info.title) + '</span>' : '') +
         '<span class="studio-pick-meta">' + esc(info.sizeMb || 0) + ' МБ' + (info.duration ? ' · ' + esc(studioDur(info.duration)) : '') + ' · подпись ' + esc(String((edit.caption || '').length)) + ' зн.</span>' +
         '<code class="studio-path">' + esc(edit.sourcePath || info.path || '') + '</code>' +
         (pub && pub.url ? '<a class="studio-pub-link" href="' + attr(pub.url) + '" target="_blank" rel="noopener">Открыть публикацию ↗</a>' : '') +
         (reason ? '<span class="studio-reason">' + esc(reason) + '</span>' : '') +
+        (pub ? '<button class="btn btn-ghost btn-sm" type="button" data-action="studio-unpublish" data-ready-id="' + attr(m.id) + '" data-platform="' + attr(plat) + '" style="align-self:flex-start;margin-top:2px">Снять отметку «Опубликовано»</button>' : '') +
         '<details class="studio-edit" style="margin-top:6px"><summary style="cursor:pointer;font-size:11px;color:var(--accent)">Изменить путь, подпись и обложку</summary>' +
           '<label class="field"><span>Путь к видеофайлу</span><input class="form-input" type="text" data-studio-edit="sourcePath" data-studio-edit-platform="' + attr(plat) + '" data-ready-id="' + attr(m.id) + '" value="' + attr(edit.sourcePath) + '"></label>' +
           '<label class="field"><span>Заголовок</span><input class="form-input" type="text" data-studio-edit="title" data-studio-edit-platform="' + attr(plat) + '" data-ready-id="' + attr(m.id) + '" value="' + attr(edit.title) + '"></label>' +
@@ -320,9 +323,9 @@ function studioShowPublishModal(m) {
       '</div></div>';
   });
   let actions = '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Отмена</button>';
-  if (hasAvailable) actions += '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish-confirm" data-ready-id="' + attr(m.id) + '"' + (any ? '' : ' disabled') + '>' + ic('send') + ' Опубликовать сейчас →</button>';
+  if (hasSelectable) actions += '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish-confirm" data-ready-id="' + attr(m.id) + '"' + (any ? '' : ' disabled') + '>' + ic('send') + ' Опубликовать сейчас →</button>';
   const kindLabel = m.kind === 'film' ? 'Фильм «История одного забега»' : (m.id === 'reel-4rules' ? 'Ролик «4 правила выживания»' : (m.series || (m.kind === 'reel' ? 'Ролик' : 'Готовый материал')));
-  const body = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(kindLabel) + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div><div class="studio-alert warn"><b>Это реальная публикация.</b> Отметь площадки, проверь путь, подпись и обложку. После подтверждения Студия сама загрузит указанный файл, а ссылка и статус вернутся сюда. Уже опубликованную площадку можно снять галкой и опубликовать заново.</div><div class="studio-pick-list">' + rows + '</div><div class="studio-publish-note">Для Telegram большие файлы берутся из подготовленной компактной копии. Для VK, YouTube и Instagram в фильмах используется вертикальный мастер. YouTube/Instagram публикуются через официальные API; для Instagram видео и обложка отдаются по публичной HTTPS-ссылке из Студии.</div>';
+  const body = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(kindLabel) + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div><div class="studio-alert warn"><b>Это реальная публикация.</b> Отметь площадки, проверь путь, подпись и обложку. После подтверждения Студия сама загрузит указанный файл, а ссылка и статус вернутся сюда. Опубликованные площадки затемнены и защищены от случайного снятия; для изменения статуса используйте отдельную кнопку «Снять отметку «Опубликовано»».</div><div class="studio-pick-list">' + rows + '</div><div class="studio-publish-note">Для Telegram большие файлы берутся из подготовленной компактной копии. Для VK, YouTube и Instagram в фильмах используется вертикальный мастер. YouTube/Instagram публикуются через официальные API; для Instagram видео и обложка отдаются по публичной HTTPS-ссылке из Студии.</div>';
   studioSetModal(studioModalShell('Опубликовать материал', 'Проверь площадки, файлы, подписи и обложку перед отправкой.', body, actions));
 }
 function studioShowPublishProgress(m, chosen) {
@@ -410,6 +413,8 @@ async function studioPublishCancel(readyId, btn) {
   }
 }
 async function studioUnpublishPlatform(readyId, plat) {
+  const label = studioLabel(plat);
+  if (!window.confirm('Снять отметку «Опубликовано» с площадки «' + label + '»?\n\nСсылка и дата публикации в карточке будут очищены, путь/подпись/обложка сохранятся. После этого площадку можно будет опубликовать снова.')) return;
   studioDraftSet(readyId, plat, 'checked', false);
   try {
     await studioFetch('/api/materials/' + encodeURIComponent(readyId) + '/unpublish', { method: 'POST', body: { platform: plat } });
@@ -419,7 +424,7 @@ async function studioUnpublishPlatform(readyId, plat) {
       if (m2.kind === 'film') { const part = getFilmParts().find(function (x) { return ('film-' + x.n) === m2.id; }); if (part) setFilmState(part.id, (function () { const p = {}; p[plat] = false; return p; })()); }
       studioShowPublishModal(m2);
     }
-    toast('Отметка снята: ' + studioLabel(plat) + '. Поставь галку и опубликуй снова.', 'ok', 4500);
+    toast('Отметка снята: ' + label + '. Поставь галку и опубликуй снова.', 'ok', 4500);
   } catch (e) {
     studioDraftSet(readyId, plat, 'checked', true);
     toast('Не удалось снять отметку: ' + studioErrorHuman(e), 'error', 5500);
@@ -446,16 +451,7 @@ async function studioToggleFilm(id, pf) {
   const part = getFilmParts().find(function (x) { return x.id === id; }); if (!part) return;
   const cur = filmState(part); const next = !cur[pf];
   const labels = { youtube: 'YouTube', vk: 'VK', instagram: 'Instagram', telegram: 'Telegram' };
-  if (!next) {
-    const mat = studioMaterial('film-' + part.n);
-    const pub = mat && studioPublished(mat, pf);
-    if (pub) {
-      try {
-        await studioFetch('/api/materials/' + encodeURIComponent(mat.id) + '/unpublish', { method: 'POST', body: { platform: pf } });
-        try { await studioRefresh(true); } catch (e) {}
-      } catch (e) { toast('Не удалось снять отметку: ' + studioErrorHuman(e), 'error', 5500); return; }
-    }
-  }
+  // v2.5.2: film-card galka is a manual local mark, as before. It never unpublishes Studio records.
   setFilmState(id, (function () { const patch = {}; patch[pf] = next; return patch; })());
   rerender(true);
   if (activeFilmId === id && $('#modal-root .drawer')) openFilmModal(id);
@@ -2724,6 +2720,7 @@ function handleClick(e) {
     if (act === 'studio-publish') { studioOpenPublish(actEl.dataset.readyId); return; }
     if (act === 'studio-publish-confirm') { studioPublishConfirm(actEl.dataset.readyId); return; }
     if (act === 'studio-publish-cancel') { studioPublishCancel(actEl.dataset.readyId, actEl); return; }
+    if (act === 'studio-unpublish') { studioUnpublishPlatform(actEl.dataset.readyId, actEl.dataset.platform); return; }
     if (act === 'new-note') { createNote(); return; }
     if (act === 'open-film') { openFilmModal(actEl.dataset.filmId); return; }
     if (act === 'film-platform-tab') { activeFilmPlatform = actEl.dataset.platform || 'youtube'; if (activeFilmId) openFilmModal(activeFilmId); return; }
@@ -2840,7 +2837,6 @@ function handleChange(e) {
   if (t.matches('[data-studio-platform]')) {
     const rid = t.dataset.readyId || ''; const plat = t.value;
     studioDraftSet(rid, plat, 'checked', t.checked);
-    if (t.dataset.studioPublished === '1' && !t.checked) { studioUnpublishPlatform(rid, plat); return; }
     const root = $('#modal-root'); const btn = root && root.querySelector('[data-action="studio-publish-confirm"]');
     if (btn) btn.disabled = !$$('#modal-root [data-studio-platform]:checked').some(function (x) { return !x.disabled && x.dataset.studioPublished !== '1'; });
     return;

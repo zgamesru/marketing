@@ -19,6 +19,7 @@ const STUDIO_PLATFORMS = { telegram: { label: 'Telegram' }, vk: { label: 'VK' },
 const STUDIO_ORDER = ['telegram', 'vk', 'youtube', 'instagram'];
 let studioReady = { state: 'idle', data: null, error: '', loadedAt: 0, loading: null };
 let studioPublishBusy = false;
+let studioMarkBusy = false;
 let studioDrafts = {};
 let studioStarting = false;
 function studioLabel(plat) { return (STUDIO_PLATFORMS[plat] || { label: plat }).label; }
@@ -68,15 +69,17 @@ function studioSyncFilmMarks() {
   const cat = studioReady.data; if (!cat || !Array.isArray(cat.materials)) return false;
   let changed = false;
   cat.materials.forEach(function (m) {
-    if (m.kind !== 'film') return;
-    const part = getFilmParts().find(function (x) { return ('film-' + x.n) === m.id; }); if (!part) return;
-    const cur = filmState(part); const patch = {};
+    if (m.kind !== 'film' && m.id !== 'reel-4rules') return;
+    const part = m.kind === 'film' ? getFilmParts().find(function (x) { return ('film-' + x.n) === m.id; }) : null;
+    if (m.kind === 'film' && !part) return;
+    const markId = part ? part.id : m.id;
+    const cur = filmState(markId); const patch = {};
     STUDIO_ORDER.forEach(function (p) {
       const pub = studioPublished(m, p); const card = (m.publicationCards || {})[p] || null;
       if (pub && !cur[p]) patch[p] = true;
       else if (!pub && cur[p] && card && card.status === 'draft' && String(card.statusMessage || '').indexOf('Отметка о публикации снята') >= 0) patch[p] = false;
     });
-    if (Object.keys(patch).length) { setFilmState(part.id, patch); changed = true; }
+    if (Object.keys(patch).length) { setFilmState(markId, patch); changed = true; }
   });
   return changed;
 }
@@ -263,6 +266,18 @@ function studioDraftSet(mid, plat, key, val) {
   if (!studioDrafts[mid][plat]) studioDrafts[mid][plat] = {};
   studioDrafts[mid][plat][key] = val;
 }
+function studioCleanSourcePath(raw) {
+  let s = String(raw == null ? '' : raw).replace(/[\r\n]+/g, ' ').trim();
+  if (!s) return '';
+  if (s.length >= 2 && (s.charAt(0) === '"' || s.charAt(0) === "'") && s.charAt(s.length - 1) === s.charAt(0)) s = s.slice(1, -1).trim();
+  const m = s.match(/[A-Za-z]:[\\/]/);
+  if (m && m.index > 0) s = s.slice(m.index);
+  else {
+    const unc = s.indexOf('\\\\');
+    if (unc > 0 && !/^[A-Za-z]:/.test(s)) s = s.slice(unc);
+  }
+  return s.trim().replace(/["']+$/, '').trim();
+}
 function studioMediaUrl(u) {
   const s = String(u || '');
   if (!s) return '';
@@ -374,10 +389,10 @@ function studioShowPublishResult(m, pubs) {
   actions += '<button class="btn btn-primary btn-sm" type="button" data-action="close-modal">Готово</button>';
   studioSetModal(studioModalShell(title, esc(subtitle), '<div class="studio-results">' + rows + '</div>' + (failCount ? '<div class="studio-publish-note">Неудавшиеся попытки остались в очереди Студии — там тоже можно повторить отправку.</div>' : ''), actions));
 }
-function studioShowPublishError(m, msg) {
-  const body = '<div class="studio-alert bad"><b>Запрос не завершён</b><p>' + esc(msg) + '</p><p>Если ошибка про подключение — проверь «Подключения» в Студии. Если отправка уже могла начаться, проверь площадку перед повтором, чтобы не создать дубль.</p></div>';
+function studioShowPublishError(m, msg, title, subtitle) {
+  const body = '<div class="studio-alert bad"><b>Запрос не завершён</b><p>' + esc(msg) + '</p><p>Если ошибка про путь — проверь поле «Путь к видеофайлу»: там должен быть только полный путь к файлу, без подписи. Если ошибка про подключение — проверь «Подключения» в Студии. Если отправка уже могла начаться, проверь площадку перед повтором, чтобы не создать дубль.</p></div>';
   const actions = '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="' + attr(m.id) + '">Повторить</button>';
-  studioSetModal(studioModalShell('Публикация не запущена', 'Локальный мост вернул ошибку.', body, actions));
+  studioSetModal(studioModalShell(title || 'Публикация не запущена', subtitle || 'Локальный мост вернул ошибку.', body, actions));
 }
 async function studioPublishConfirm(readyId) {
   if (studioPublishBusy) return;
@@ -385,10 +400,19 @@ async function studioPublishConfirm(readyId) {
   const chosen = $$('#modal-root [data-studio-platform]:checked').map(function (x) { return x.value; }).filter(function (p) { return studioReadyPlatform(m, p) && !studioPublished(m, p); });
   if (!chosen.length) { toast('Отметь хотя бы одну доступную площадку', 'error'); return; }
   const overrides = {};
-  chosen.forEach(function (plat) {
-    const d = studioDraftGet(m, plat);
-    overrides[plat] = { sourcePath: String(d.sourcePath || '').trim(), title: d.title || '', caption: d.caption || '', hashtags: d.hashtags || '', link: d.link || '', coverPath: d.coverPath || '' };
-  });
+  for (let i = 0; i < chosen.length; i++) {
+    const plat = chosen[i]; const d = studioDraftGet(m, plat);
+    const sp = studioCleanSourcePath(d.sourcePath);
+    if (!sp || !/^(?:[A-Za-z]:[\\/]|\\\\)/.test(sp)) {
+      studioShowPublishError(m, 'В поле «Путь к видеофайлу» должен быть только полный путь к файлу, например D:\\...\\video.mp4. Сейчас там: ' + String(d.sourcePath || 'путь не указан').slice(0, 220), 'Проверь путь к файлу', 'Публикация не запущена — запрос на публикацию не отправлялся.');
+      return;
+    }
+    if (sp !== String(d.sourcePath || '')) {
+      studioDraftSet(m.id, plat, 'sourcePath', sp);
+      toast('В пути к файлу был лишний текст — оставил только путь: ' + sp.slice(0, 80), '', 4500);
+    }
+    overrides[plat] = { sourcePath: sp, title: d.title || '', caption: d.caption || '', hashtags: d.hashtags || '', link: d.link || '', coverPath: d.coverPath || '' };
+  }
   studioPublishBusy = true;
   studioShowPublishProgress(m, chosen);
   try {
@@ -422,6 +446,7 @@ async function studioUnpublishPlatform(readyId, plat) {
     const m2 = studioMaterial(readyId);
     if (m2) {
       if (m2.kind === 'film') { const part = getFilmParts().find(function (x) { return ('film-' + x.n) === m2.id; }); if (part) setFilmState(part.id, (function () { const p = {}; p[plat] = false; return p; })()); }
+      else setFilmState(m2.id, (function () { const p = {}; p[plat] = false; return p; })());
       studioShowPublishModal(m2);
     }
     toast('Отметка снята: ' + label + '. Поставь галку и опубликуй снова.', 'ok', 4500);
@@ -448,14 +473,47 @@ async function studioUploadCover(input) {
 
 
 async function studioToggleFilm(id, pf) {
-  const part = getFilmParts().find(function (x) { return x.id === id; }); if (!part) return;
-  const cur = filmState(part); const next = !cur[pf];
-  const labels = { youtube: 'YouTube', vk: 'VK', instagram: 'Instagram', telegram: 'Telegram' };
-  // v2.5.2: film-card galka is a manual local mark, as before. It never unpublishes Studio records.
-  setFilmState(id, (function () { const patch = {}; patch[pf] = next; return patch; })());
+  if (studioMarkBusy) return;
+  const part = getFilmParts().find(function (x) { return x.id === String(id) || ('film-' + x.n) === String(id); });
+  const markId = part ? part.id : String(id);
+  const readyId = part ? ('film-' + part.n) : String(id);
+  const owl = { youtube: 'YouTube', vk: 'VK', instagram: 'Instagram', telegram: 'Telegram' };
+  const plabel = owl[pf] || (typeof studioLabel === 'function' ? studioLabel(pf) : pf);
+  const who = part ? ('часть ' + part.n + ' фильма') : 'ролик «4 правила выживания»';
+  const cur = filmState(markId); const next = !cur[pf];
+  const m = studioMaterial(readyId); const pub = m ? studioPublished(m, pf) : null;
+  if (next) {
+    if (m && !pub) {
+      if (!window.confirm('Поставить отметку «Опубликовано» на площадке «' + plabel + '» — ' + who + '?\n\nЭто только отметка статуса: видео сейчас не будет загружаться. Для реальной отправки используй кнопку «Опубликовать».')) return;
+      studioMarkBusy = true;
+      try {
+        await studioFetch('/api/materials/' + encodeURIComponent(readyId) + '/mark-published', { method: 'POST', body: { platform: pf } });
+        setFilmState(markId, (function () { const patch = {}; patch[pf] = true; return patch; })());
+        try { await studioRefresh(true); } catch (e) {}
+      } catch (e) { toast('Не удалось поставить отметку: ' + studioErrorHuman(e), 'error', 5500); return; }
+      finally { studioMarkBusy = false; }
+    } else {
+      if (!window.confirm('Поставить отметку «Опубликовано» на площадке «' + plabel + '» — ' + who + '?\n\nЭто отметка статуса без отправки видео.')) return;
+      setFilmState(markId, (function () { const patch = {}; patch[pf] = true; return patch; })());
+    }
+  } else {
+    if (m && pub) {
+      if (!window.confirm('Снять отметку «Опубликовано» с площадки «' + plabel + '» — ' + who + '?\n\nСсылка и дата публикации в карточке будут очищены, путь/подпись/обложка сохранятся. Публикация на самой площадке не удаляется; её можно отметить или опубликовать снова.')) return;
+      studioMarkBusy = true;
+      try {
+        await studioFetch('/api/materials/' + encodeURIComponent(readyId) + '/unpublish', { method: 'POST', body: { platform: pf } });
+        setFilmState(markId, (function () { const patch = {}; patch[pf] = false; return patch; })());
+        try { await studioRefresh(true); } catch (e) {}
+      } catch (e) { toast('Не удалось снять отметку: ' + studioErrorHuman(e), 'error', 5500); return; }
+      finally { studioMarkBusy = false; }
+    } else {
+      if (!window.confirm('Снять отметку «Опубликовано» с площадки «' + plabel + '» — ' + who + '?\n\nВ Студии публикация для этой площадки не найдена — будет снята только отметка в Workdesk.')) return;
+      setFilmState(markId, (function () { const patch = {}; patch[pf] = false; return patch; })());
+    }
+  }
   rerender(true);
-  if (activeFilmId === id && $('#modal-root .drawer')) openFilmModal(id);
-  toast(next ? 'Отмечено: ' + labels[pf] + ' · часть ' + part.n : 'Снята отметка: ' + labels[pf] + ' · часть ' + part.n);
+  if (part && activeFilmId === part.id && $('#modal-root .drawer')) openFilmModal(part.id);
+  toast(next ? 'Отмечено опубликованным: ' + plabel + ' · ' + who : 'Отметка снята: ' + plabel + ' · ' + who, 'ok', 4200);
 }
 
 const ICON_PATHS = {
@@ -851,10 +909,13 @@ function setCalState(id, patch) {
   Object.assign(cur, patch); state.calendar[id] = cur; saveState();
 }
 function filmState(part) {
-  const s = state.film[part.id] || {};
+  const key = typeof part === 'string' ? part : part.id;
+  if (!state.film) state.film = {};
+  const s = state.film[key] || {};
   return { youtube: !!s.youtube, vk: !!s.vk, instagram: !!s.instagram, telegram: !!s.telegram };
 }
 function setFilmState(id, patch) {
+  if (!state.film) state.film = {};
   const cur = Object.assign({}, state.film[id] || {});
   Object.assign(cur, patch); state.film[id] = cur; saveState();
 }
@@ -1576,7 +1637,7 @@ function viewBoards() {
 function filmCard(part) {
   const fs = filmState(part); const cnt = filmDoneCount(part);
   const poster = part.poster ? '<img src="' + part.poster + '" alt="Кадр из части ' + part.n + '">' : '';
-  const plats = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (fs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="' + part.id + '" data-platform="' + p.id + '" title="Отметить публикацию: ' + p.label + '"><span class="check">' + (fs[p.id] ? ic('check') : '') + '</span>' + esc(p.label) + '</button>').join('');
+  const plats = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (fs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="' + part.id + '" data-platform="' + p.id + '" title="Переключить статус «Опубликовано»: ' + p.label + '"><span class="check">' + (fs[p.id] ? ic('check') : '') + '</span>' + esc(p.label) + '</button>').join('');
   const pathRow = (label, value) => '<div class="path-row"><span class="path-label">' + label + '</span><span class="path-value" title="' + attr(value) + '">' + esc(value) + '</span><button class="copy-btn" type="button" data-copy="' + attr(value) + '" data-copy-msg="Путь скопирован — вставь в Проводник" title="Скопировать путь">' + ic('copy') + '</button></div>';
   return `<article class="film-card">
     <div class="film-poster">${poster}<span class="film-num">ЧАСТЬ ${part.n} / ${getFilmParts().length}</span></div>
@@ -1635,6 +1696,8 @@ function viewPublications() {
   const filmParts = getFilmParts(); const filmDone = filmTotalDone(); const filmMax = Math.max(1, filmParts.length * 4); const filmPct = Math.round(filmDone / filmMax * 100);
   const rpCaps = (data.publicationCaptions && data.publicationCaptions.reels_4rules) || {};
   const rpPlats = FILM_PLATFORMS.filter(p => normCap(rpCaps[p.id]));
+  const rs = filmState('reel-4rules');
+  const reelMarks = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (rs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="reel-4rules" data-platform="' + p.id + '" title="Переключить статус «Опубликовано»: ' + p.label + '"><span class="check">' + (rs[p.id] ? ic('check') : '') + '</span>' + esc(p.label) + '</button>').join('');
   return `
   ${studioTodayPanelHtml()}
   <section class="section">
@@ -1650,6 +1713,8 @@ function viewPublications() {
         <div class="eyebrow">РЕАЛЬНЫЙ ГЕЙМПЛЕЙ · 23.12.2026 · ТОЛЬКО ВЕРТИКАЛЬ</div>
         <h3>Ролик «4 правила выживания» — подписи по площадкам</h3>
         <p>Для ролика (29,75 с · 1080×1920 · 60 fps · 54,35 МБ) — отдельные подписи для Instagram, VK, YouTube и Telegram: разные тексты, ссылки с UTM и рекомендации по файлу. В Instagram — ссылка в шапке, в остальных — прямая ссылка.</p>
+        <div class="film-platforms" style="margin-top:10px">${reelMarks}</div>
+        <div class="detail-value" style="font-size:10.5px;color:var(--muted);margin-top:6px">Отметки «Опубликовано»: зелёная — опубликовано, серая — нет. Нажми на площадку, чтобы изменить статус (реальная отправка — кнопкой «Опубликовать ролик»).</div>
       </div>
       <div class="reel-caps-actions">${studioMaterial('reel-4rules') ? '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="reel-4rules">' + ic('send') + ' Опубликовать ролик</button>' : ''}${rpPlats.map(p => '<button class="btn btn-soft btn-sm" type="button" data-action="open-reel-captions" data-platform="' + p.id + '">' + esc(CAP_PLATFORM_LABELS[p.id]) + ' ' + ic('copy') + '</button>').join('')}</div>
     </div>
@@ -2387,7 +2452,7 @@ function openFilmModal(id) {
   activeFilmPlatform = active;
   const cap = normCap(caps[active]);
   const pathLine = (label, value) => `<div class="media-item" style="padding:8px 9px"><span class="media-badge">${label}</span><div class="media-item-main"><div class="media-path-row" style="margin-top:0"><span class="media-path" style="color:var(--text-2)">${esc(value)}</span><button class="media-copy" type="button" data-copy="${attr(value)}" data-copy-msg="Путь скопирован — вставь в Проводник">${ic('copy')} Копировать путь</button></div></div></div>`;
-  const plats = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (fs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="' + attr(part.id) + '" data-platform="' + p.id + '" title="Отметить публикацию: ' + CAP_PLATFORM_LABELS[p.id] + '"><span class="check">' + (fs[p.id] ? ic('check') : '') + '</span>' + esc(CAP_PLATFORM_LABELS[p.id]) + '</button>').join('');
+  const plats = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (fs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="' + attr(part.id) + '" data-platform="' + p.id + '" title="Переключить статус «Опубликовано»: ' + CAP_PLATFORM_LABELS[p.id] + '"><span class="check">' + (fs[p.id] ? ic('check') : '') + '</span>' + esc(CAP_PLATFORM_LABELS[p.id]) + '</button>').join('');
   let capView = '';
   if (anyCaps) {
     if (cap) {
@@ -2415,7 +2480,7 @@ function openFilmModal(id) {
       <div class="drawer-section">
         <div class="drawer-section-title"><h4>Отметки площадок</h4><span class="film-count">${filmDoneCount(part)}/4</span></div>
         <div class="film-platforms" style="margin-bottom:8px">${plats}</div>
-        <div class="detail-value" style="font-size:10.5px;color:var(--muted)">Отмечай площадки в карточке фильма или здесь: вертикаль — для Instagram Reels, VK Клипов и Telegram; горизонталь — для YouTube. Подписи ниже — отдельные для каждой площадки.</div>
+        <div class="detail-value" style="font-size:10.5px;color:var(--muted)">Зелёная плашка — «Опубликовано», серая — нет. Нажми на плашку, чтобы поставить или снять отметку (с подтверждением; статус меняется в Студии, реальная отправка — кнопкой «Опубликовать»). Подписи ниже — отдельные для каждой площадки.</div>
       </div>
       <div class="drawer-section">
         <div class="drawer-section-title"><h4>Подписи по площадкам</h4><span class="pill pill-green">${Object.keys(caps).filter(k => normCap(caps[k])).length || 4} площадки</span></div>
@@ -2450,7 +2515,7 @@ function openReelCaptionsModal(platform) {
       (cap.notes ? '<div class="detail-value" style="font-size:11px;color:var(--muted);margin-top:8px">' + esc(String(cap.notes)) + '</div>' : '');
   } else { body = '<div class="empty-state" style="padding:14px">Подпись для площадки не найдена — открой файл captions_real.md в медиатеке.</div>'; }
   const html = `<div class="modal-backdrop"><div class="modal" style="max-width:760px" role="dialog" aria-modal="true" aria-label="Подписи ролика «4 правила» по площадкам">
-    <div class="modal-head"><div class="modal-head-main"><div class="modal-eyebrow">РЕАЛЬНЫЙ ГЕЙМПЛЕЙ · 23.12.2026 · 29,75 С · 1080×1920 · 60 FPS</div><div class="modal-title">Ролик «4 правила выживания» — подписи по площадкам</div><div class="modal-sub">Отдельная готовая подпись для каждой площадки. Опубликовано пока ничего не было; публикация — только после «да» владельца.</div></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">${ic('x')}</button></div>
+    <div class="modal-head"><div class="modal-head-main"><div class="modal-eyebrow">РЕАЛЬНЫЙ ГЕЙМПЛЕЙ · 23.12.2026 · 29,75 С · 1080×1920 · 60 FPS</div><div class="modal-title">Ролик «4 правила выживания» — подписи по площадкам</div><div class="modal-sub">Отдельная готовая подпись для каждой площадки. Отметки «Опубликовано» переключаются плашками площадок на карточке ролика; реальная публикация — только после подтверждения.</div></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">${ic('x')}</button></div>
     <div class="modal-body">
       <div class="seg-control caption-tabs" role="tablist" aria-label="Площадка">${capTabsHtml(active, 'reel-platform-tab')}</div>
       ${body}
@@ -2830,10 +2895,23 @@ function handleInput(e) {
   if (t.id === 'drawer-cal-url') { setCalState(activeCalendarId || t.dataset.calId, { url: t.value }); return; }
   if (t.id === 'drawer-cal-note') { setCalState(activeCalendarId || t.dataset.calId, { note: t.value }); return; }
   if (t.dataset && t.dataset.prReply) { setPrState(t.dataset.prReply, { reply: t.value }); return; }
-  if (t.dataset && t.dataset.studioEdit) { studioDraftSet(t.dataset.readyId, t.dataset.studioEditPlatform, t.dataset.studioEdit, t.value); return; }
+  if (t.dataset && t.dataset.studioEdit) {
+    let val = t.value;
+    if (t.dataset.studioEdit === 'sourcePath') {
+      const clean = studioCleanSourcePath(val);
+      if (clean !== val) { val = clean; t.value = clean; }
+    }
+    studioDraftSet(t.dataset.readyId, t.dataset.studioEditPlatform, t.dataset.studioEdit, val); return;
+  }
 }
 function handleChange(e) {
   const t = e.target; if (!(t instanceof Element)) return;
+  if (t.matches('[data-studio-edit="sourcePath"]')) {
+    const clean = studioCleanSourcePath(t.value);
+    if (clean !== t.value) t.value = clean;
+    studioDraftSet(t.dataset.readyId, t.dataset.studioEditPlatform, 'sourcePath', clean);
+    return;
+  }
   if (t.matches('[data-studio-platform]')) {
     const rid = t.dataset.readyId || ''; const plat = t.value;
     studioDraftSet(rid, plat, 'checked', t.checked);

@@ -211,6 +211,8 @@ function studioTodayPanelHtml() {
         const avail = studioHasAvailable(ready);
         const pubCount = Object.keys(ready.published || {}).filter(function (p) { return ready.platforms && ready.platforms[p]; }).length;
         action = '<div class="studio-ready-block"><div class="studio-ready-files">' + studioReadyPathsHtml(ready) + '</div><div class="studio-today-actions"><button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="' + attr(ready.id) + '"' + (avail ? '' : ' disabled') + '>' + (avail ? ic('send') + ' Опубликовать…' : (pubCount ? '✓ Опубликовано' : 'Нет доступных площадок')) + '</button><span class="studio-hint">' + (avail ? 'Выберешь площадки в окне подтверждения' : (pubCount ? 'Ссылка — в карточке публикации' : 'Проверь «Подключения» в Студии')) + '</span></div></div>';
+      } else if (st.stage === 'ready') {
+        action = '<div class="studio-not-ready"><b>' + ic('check') + ' Подготовлено вручную</b><span>' + esc(st.note || '').replace(/\n/g, '<br>') + '</span></div>';
       } else if (studioReady.state !== 'ok') {
         action = '<div class="studio-not-ready"><b>' + ic('clock') + ' Готовность пока не проверить</b><span>Локальный мост Студии ещё не ответил. Если Студия на компьютере выключена — запусти 11_Studio/start_studio.bat и нажми «Проверить снова».</span></div>';
       } else {

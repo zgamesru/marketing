@@ -295,6 +295,7 @@ function studioCoverPreviewUrl(m, plat, edit, pubCard) {
   return '';
 }
 function studioShowPublishModal(m) {
+  if (studioIsManual(m)) { studioShowManualPublishModal(m); return; }
   let rows = ''; let any = false; let hasSelectable = false;
   STUDIO_ORDER.forEach(function (plat) {
     const info = m.platforms ? m.platforms[plat] : null; if (!info) return;
@@ -344,6 +345,94 @@ function studioShowPublishModal(m) {
   const kindLabel = m.kind === 'film' ? 'Фильм «История одного забега»' : (m.id === 'reel-4rules' ? 'Ролик «4 правила выживания»' : (m.series || (m.kind === 'reel' ? 'Ролик' : 'Готовый материал')));
   const body = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(kindLabel) + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div><div class="studio-alert warn"><b>Это реальная публикация.</b> Отметь площадки, проверь путь, подпись и обложку. После подтверждения Студия сама загрузит указанный файл, а ссылка и статус вернутся сюда. Опубликованные площадки затемнены и защищены от случайного снятия; для изменения статуса используйте отдельную кнопку «Снять отметку «Опубликовано»».</div><div class="studio-pick-list">' + rows + '</div><div class="studio-publish-note">Для Telegram большие файлы берутся из подготовленной компактной копии. Для VK, YouTube и Instagram в фильмах используется вертикальный мастер. YouTube/Instagram публикуются через официальные API; для Instagram видео и обложка отдаются по публичной HTTPS-ссылке из Студии.</div>';
   studioSetModal(studioModalShell('Опубликовать материал', 'Проверь площадки, файлы, подписи и обложку перед отправкой.', body, actions));
+}
+function studioIsManual(m) { return !!(m && (m.kind === 'manual_carousel' || m.kind === 'manual_story')); }
+function studioShowManualProgress(m, chosen) {
+  const rows = chosen.map(function (plat) {
+    const info = (m.platforms && m.platforms[plat]) || {};
+    return '<div class="studio-progress-row"><span class="studio-pf">' + esc(studioLabel(plat)) + '</span><div><b>' + esc(info.details || m.title || '') + '</b></div></div>';
+  }).join('');
+  const body = '<div class="studio-progress"><span class="studio-spinner"></span><div><b>Публикую подготовленные материалы</b><p>Загружаю изображения через официальный API. Это может занять 1–3 минуты; не закрывай вкладку. Ссылки и статус появятся в результате.</p></div></div><div class="studio-progress-list">' + rows + '</div>';
+  studioSetModal(studioModalShell('Публикуем…', esc(m.title || ''), body, ''));
+}
+function studioShowManualPublishModal(m) {
+  const isStory = m.kind === 'manual_story';
+  let rows = ''; let selectableAny = false; let manualPlatforms = [];
+  STUDIO_ORDER.forEach(function (plat) {
+    const info = m.platforms ? m.platforms[plat] : null; if (!info) return;
+    const pub = studioPublished(m, plat);
+    const conn = studioConn(plat) || {};
+    const connOk = !!(conn.configured && conn.implemented !== false && conn.verified !== false);
+    const canAuto = info.auto !== false;
+    const selectable = !!(info.ready && connOk && canAuto && !pub);
+    if (selectable) selectableAny = true;
+    if (!canAuto && info.ready && !pub) manualPlatforms.push(plat);
+    let tag = '';
+    if (pub) tag = '<span class="studio-file-tag pub">✓ опубликовано ' + esc(studioWhen(pub.publishedAt)) + '</span>';
+    else if (!canAuto) tag = '<span class="studio-file-tag warn">нужен ручной шаг</span>';
+    else if (info.ready && connOk) tag = '<span class="studio-file-tag ok">готово к загрузке</span>';
+    else tag = '<span class="studio-file-tag warn">недоступно</span>';
+    let reason = '';
+    if (!info.ready) reason = info.reason || 'Файлы материала не найдены.';
+    else if (!connOk) reason = conn.configured ? 'Подключение не проверено — открой Студию → «Подключения» и нажми «Проверить снова».' : 'Площадка не подключена в Студии.';
+    const card = (m.publicationCards && m.publicationCards[plat]) || null;
+    if (card && card.status === 'failed' && card.lastError) reason = 'Последняя попытка: ' + card.lastError;
+    const cid = 'studio-manual-' + m.id + '-' + plat;
+    rows += '<div class="studio-pick' + (selectable ? '' : ' disabled') + '">' +
+      '<input type="checkbox" id="' + cid + '" data-manual-platform value="' + attr(plat) + '" data-ready-id="' + attr(m.id) + '" data-studio-published="' + (pub ? '1' : '0') + '"' + (selectable ? ' checked' : ' disabled') + '>' +
+      '<div class="studio-pick-body">' +
+        '<label for="' + cid + '" class="studio-pick-top" style="cursor:' + (selectable ? 'pointer' : 'default') + '"><b>' + esc(studioLabel(plat)) + '</b>' + tag + '</label>' +
+        '<span class="studio-pick-account">' + esc(conn.accountLabel || info.account || '—') + ' → ' + esc(conn.targetLabel || conn.accountLabel || info.account || '—') + '</span>' +
+        '<span class="studio-pick-meta">' + esc(info.details || '') + '</span>' +
+        (pub && pub.url ? '<a class="studio-pub-link" href="' + attr(pub.url) + '" target="_blank" rel="noopener">Открыть публикацию ↗</a>' : '') +
+        (reason ? '<span class="studio-reason">' + esc(reason) + '</span>' : '') +
+      '</div></div>';
+    if (!canAuto && info.instructions) {
+      rows += '<div class="studio-alert warn" style="margin:0 0 10px"><b>' + (isStory ? 'Нативный опрос — только в приложении Instagram' : 'Нужен ручной шаг') + '</b><p>' + esc(info.instructions) + '</p>' +
+        (plat === 'instagram' ? '<a class="btn btn-soft btn-sm" href="https://www.instagram.com/" target="_blank" rel="noopener">Открыть Instagram ↗</a>' : '') + '</div>';
+    }
+  });
+  let actions = '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button>';
+  if (selectableAny) actions += '<button class="btn btn-primary btn-sm" type="button" data-action="studio-manual-confirm" data-ready-id="' + attr(m.id) + '">' + ic('send') + ' Опубликовать сейчас →</button>';
+  else if (manualPlatforms.length) actions += '<button class="btn btn-primary btn-sm" type="button" data-action="studio-manual-mark" data-ready-id="' + attr(m.id) + '" data-platform="' + attr(manualPlatforms[0]) + '">✓ Story опубликована — отметить</button>';
+  const intro = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(isStory ? 'STORY' : 'КАРУСЕЛЬ / ФОТО') + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div>' +
+    '<div class="studio-alert warn"><b>Это реальная публикация.</b> ' + (isStory ? 'Instagram не принимает нативные стикеры-опросы через API, поэтому Story публикуется в приложении по инструкции. После публикации нажми «Story опубликована — отметить».' : 'После подтверждения Workdesk загрузит подготовленные изображения в выбранные площадки и сохранит ссылки здесь.') + '</div>' +
+    '<div class="studio-pick-list">' + rows + '</div>' +
+    (isStory ? '' : '<div class="studio-publish-note">T01: 6 JPEG-слайдов 1080×1350 и подписи из пакета. Instagram — карусель через официальный API; VK — запись с шестью фото через официальный API. Ссылки вернутся в карточку плана.</div>');
+  studioSetModal(studioModalShell(isStory ? 'Опубликовать Story' : 'Опубликовать материал', esc(isStory ? 'Проверь инструкцию для нативного опроса.' : 'Проверь площадки, файлы и подписи перед отправкой.'), intro, actions));
+}
+async function studioManualConfirm(readyId) {
+  if (studioPublishBusy) return;
+  const m = studioMaterial(readyId); if (!m) return;
+  const chosen = $$('#modal-root [data-manual-platform]:checked').map(function (x) { return x.value; }).filter(function (p) { return studioReadyPlatform(m, p) && !studioPublished(m, p); });
+  if (!chosen.length) { toast('Отметь хотя бы одну доступную площадку', 'error'); return; }
+  studioPublishBusy = true;
+  studioShowManualProgress(m, chosen);
+  try {
+    const res = await studioFetch('/api/materials/' + encodeURIComponent(readyId) + '/publish', { method: 'POST', body: { platforms: chosen, confirm: true } });
+    const pubs = (res && res.publications) || [];
+    studioApplyPublishResult(m, pubs);
+    try { await studioRefresh(true); } catch (e) {}
+    studioShowPublishResult(m, pubs);
+  } catch (e) {
+    try { await studioRefresh(true); } catch (x) {}
+    studioShowPublishError(m, studioErrorHuman(e));
+  } finally { studioPublishBusy = false; }
+}
+async function studioManualMarkPublished(readyId, plat) {
+  if (studioPublishBusy) return;
+  const m = studioMaterial(readyId); if (!m) return;
+  if (!window.confirm('Story уже опубликована в Instagram с нативным опросом? Отметить её как выполненную?')) return;
+  studioPublishBusy = true;
+  try {
+    const res = await studioFetch('/api/materials/' + encodeURIComponent(readyId) + '/mark-published', { method: 'POST', body: { platform: plat } });
+    const pub = (res && res.publication) || {};
+    const pubs = [pub];
+    studioApplyPublishResult(m, pubs);
+    try { await studioRefresh(true); } catch (e) {}
+    studioShowPublishResult(m, pubs);
+  } catch (e) { studioShowPublishError(m, studioErrorHuman(e)); }
+  finally { studioPublishBusy = false; }
 }
 function studioShowPublishProgress(m, chosen) {
   const rows = chosen.map(function (plat) {
@@ -2786,6 +2875,8 @@ function handleClick(e) {
     if (act === 'studio-start') { studioStart(); return; }
     if (act === 'studio-publish') { studioOpenPublish(actEl.dataset.readyId); return; }
     if (act === 'studio-publish-confirm') { studioPublishConfirm(actEl.dataset.readyId); return; }
+    if (act === 'studio-manual-confirm') { studioManualConfirm(actEl.dataset.readyId); return; }
+    if (act === 'studio-manual-mark') { studioManualMarkPublished(actEl.dataset.readyId, actEl.dataset.platform); return; }
     if (act === 'studio-publish-cancel') { studioPublishCancel(actEl.dataset.readyId, actEl); return; }
     if (act === 'studio-unpublish') { studioUnpublishPlatform(actEl.dataset.readyId, actEl.dataset.platform); return; }
     if (act === 'new-note') { createNote(); return; }

@@ -15,8 +15,8 @@ let idbPromise = null;
 
 const STUDIO_BASE = (function () { try { const v = localStorage.getItem('zgames-workdesk-studio-base'); return String(v || 'http://127.0.0.1:8765').replace(/\/+$/, ''); } catch (e) { return 'http://127.0.0.1:8765'; } })();
 /* ---------- Studio bridge: publish prepared content from Workdesk ---------- */
-const STUDIO_PLATFORMS = { telegram: { label: 'Telegram' }, vk: { label: 'VK' }, youtube: { label: 'YouTube' }, instagram: { label: 'Instagram' } };
-const STUDIO_ORDER = ['telegram', 'vk', 'youtube', 'instagram'];
+const STUDIO_PLATFORMS = { telegram: { label: 'Telegram' }, vk: { label: 'VK' }, youtube: { label: 'YouTube' }, instagram: { label: 'Instagram' }, tiktok: { label: 'TikTok' }, threads: { label: 'Threads' } };
+const STUDIO_ORDER = ['telegram', 'vk', 'youtube', 'instagram', 'tiktok', 'threads'];
 let studioReady = { state: 'idle', data: null, error: '', loadedAt: 0, loading: null };
 let studioPublishBusy = false;
 let studioMarkBusy = false;
@@ -360,7 +360,7 @@ function studioShowPublishModal(m) {
   let actions = '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Отмена</button>';
   if (hasSelectable) actions += '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish-confirm" data-ready-id="' + attr(m.id) + '"' + (any ? '' : ' disabled') + '>' + ic('send') + ' Опубликовать сейчас →</button>';
   const kindLabel = m.kind === 'film' ? 'Фильм «История одного забега»' : (m.id === 'reel-4rules' ? 'Ролик «4 правила выживания»' : (m.series || (m.kind === 'reel' ? 'Ролик' : 'Готовый материал')));
-  const body = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(kindLabel) + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div><div class="studio-alert warn"><b>Это реальная публикация.</b> Отметь площадки, проверь путь, подпись и обложку. После подтверждения Студия сама загрузит указанный файл, а ссылка и статус вернутся сюда. Опубликованные площадки затемнены и защищены от случайного снятия; для изменения статуса используйте отдельную кнопку «Снять отметку «Опубликовано»».</div><div class="studio-pick-list">' + rows + '</div><div class="studio-publish-note">Для Telegram большие файлы берутся из подготовленной компактной копии. Для VK, YouTube и Instagram в фильмах используется вертикальный мастер. YouTube/Instagram публикуются через официальные API; для Instagram видео и обложка отдаются по публичной HTTPS-ссылке из Студии.</div>';
+  const body = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(kindLabel) + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div><div class="studio-alert warn"><b>Это реальная публикация.</b> Отметь площадки, проверь путь, подпись и обложку. После подтверждения Студия сама загрузит указанный файл, а ссылка и статус вернутся сюда. Опубликованные площадки затемнены и защищены от случайного снятия; для изменения статуса используйте отдельную кнопку «Снять отметку «Опубликовано»».</div><div class="studio-pick-list">' + rows + '</div><div class="studio-publish-note">Для Telegram большие файлы берутся из подготовленной компактной копии. Для VK, YouTube, Instagram, TikTok и Threads в фильмах используется вертикальный мастер. YouTube, Instagram и Threads-видео идут через API/браузерный мост; TikTok и Threads публикуются через уже авторизованный браузер. Для Instagram видео и обложка отдаются по публичной HTTPS-ссылке из Студии; TikTok использует выбранную обложку, Threads — кадр видео.</div>';
   studioSetModal(studioModalShell('Опубликовать материал', 'Проверь площадки, файлы, подписи и обложку перед отправкой.', body, actions));
 }
 function studioIsManual(m) { return !!(m && (m.kind === 'manual_carousel' || m.kind === 'manual_story')); }

@@ -211,18 +211,18 @@ function studioTodayPanelHtml() {
         const avail = studioHasAvailable(ready);
         const pubCount = Object.keys(ready.published || {}).filter(function (p) { return ready.platforms && ready.platforms[p]; }).length;
         action = '<div class="studio-ready-block"><div class="studio-ready-files">' + studioReadyPathsHtml(ready) + '</div><div class="studio-today-actions"><button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="' + attr(ready.id) + '"' + (avail ? '' : ' disabled') + '>' + (avail ? ic('send') + ' Опубликовать…' : (pubCount ? '✓ Опубликовано' : 'Нет доступных площадок')) + '</button><span class="studio-hint">' + (avail ? 'Выберешь площадки в окне подтверждения' : (pubCount ? 'Ссылка — в карточке публикации' : 'Проверь «Подключения» в Студии')) + '</span></div></div>';
-      } else if (st.stage === 'ready') {
-        action = '<div class="studio-not-ready"><b>' + ic('check') + ' Подготовлено вручную</b><span>' + esc(st.note || '').replace(/\n/g, '<br>') + '</span></div>';
-      } else if (studioReady.state !== 'ok') {
-        action = '<div class="studio-not-ready"><b>' + ic('clock') + ' Готовность пока не проверить</b><span>Локальный мост Студии ещё не ответил. Если Студия на компьютере выключена — запусти 11_Studio/start_studio.bat и нажми «Проверить снова».</span></div>';
       } else {
-        action = '<div class="studio-not-ready"><b>' + ic('clock') + ' Материал ещё не подготовлен</b><span>Напиши в чат: «подготовь ' + esc(it.id) + '» — я подготовлю файл и подписи, загружу их сюда, и кнопка появится.</span></div>';
+        let why = '';
+        if (st.stage === 'ready') why = '<b>' + ic('check') + ' Отмечено «Готово к публикации»</b><span>' + esc(st.note || '').replace(/\n/g, '<br>') + '</span>';
+        else if (studioReady.state !== 'ok') why = '<b>' + ic('clock') + ' Локальный мост Студии ещё не ответил</b><span>Кнопка всё равно доступна: она проверит Студию и покажет результат.</span>';
+        else why = '<b>' + ic('clock') + ' Материал ещё не подготовлен</b><span>Нажми «Опубликовать…» — кнопка проверит каталог и покажет, что осталось подготовить.</span>';
+        action = '<div class="studio-not-ready">' + why + '</div><div class="studio-today-actions"><button class="btn btn-primary btn-sm" type="button" data-action="studio-publish-plan" data-plan-id="' + attr(it.id) + '">' + ic('send') + ' Опубликовать…</button><span class="studio-hint">Есть у каждого материала дня — независимо от готовности</span></div>';
       }
       const planPlats = (it.platforms || []).join(' · ');
       return '<article class="studio-today-item' + (isPub ? ' published' : '') + '"><div class="studio-today-head"><div class="studio-today-time"><b>' + esc(it.timeMsk || '—') + '</b><span>МСК</span></div><div class="studio-today-main"><div class="studio-today-top"><span class="eyebrow">' + esc(it.type || 'Публикация') + ' · ' + esc(it.id) + '</span><span class="pill ' + (isPub ? 'pill-green' : 'pill-cream') + '">' + esc(stLabel) + '</span></div><h3>' + esc(it.title || '—') + '</h3><div class="studio-today-meta"><span>' + esc(planPlats || 'площадки не указаны') + '</span>' + (st.url ? '<a href="' + attr(st.url) + '" target="_blank" rel="noopener">открыть публикацию ↗</a>' : '') + '</div></div></div>' + action + '</article>';
     }).join('') + '</div>';
   }
-  return '<section class="section studio-today-section" id="today-publish"><div class="sec-head"><div><div class="eyebrow">ПЛАН НА СЕГОДНЯ · ' + esc(tk) + '</div><h2>Что публикуем сегодня</h2><p>Сначала сверься с планом. Где материал готов — рядом путь к файлу и кнопка «Опубликовать…»; где не готов — напиши в чат, я подготовлю и загружу.</p></div><div class="sec-side"><span class="pill">' + items.length + ' в плане</span></div></div>' + studioBridgeHtml() + body + studioTodayPublishedHtml(items) + '</section>';
+  return '<section class="section studio-today-section" id="today-publish"><div class="sec-head"><div><div class="eyebrow">ПЛАН НА СЕГОДНЯ · ' + esc(tk) + '</div><h2>Что публикуем сегодня</h2><p>Сначала сверься с планом. У каждого материала дня есть кнопка «Опубликовать…» — независимо от статуса и готовности файла. Если материал уже в каталоге, откроется выбор площадок (все доступные отмечены заранее); если ещё нет — окно покажет, что осталось подготовить.</p></div><div class="sec-side"><span class="pill">' + items.length + ' в плане</span></div></div>' + studioBridgeHtml() + body + studioTodayPublishedHtml(items) + '</section>';
 }
 function studioSetModal(html) { const root = $('#modal-root'); if (root) root.innerHTML = html; updateBodyLock(); }
 function studioModalShell(title, subtitle, bodyHtml, actionsHtml) {
@@ -247,6 +247,23 @@ function studioOpenPublish(readyId) {
     } catch (e) { studioShowBridgeError(readyId, e); }
   })();
 }
+async function studioOpenPlanPublish(planId) {
+  const it = allCalendar().find(function (x) { return x.id === planId; });
+  if (!it) return;
+  let ready = studioReadyForPlan(planId);
+  if (!ready) { await studioRefresh(true); ready = studioReadyForPlan(planId); }
+  if (ready) { studioOpenPublish(ready.id); return; }
+  const title = it.title || planId;
+  if (studioReady.state !== 'ok') {
+    const bad = '<div class="studio-alert bad"><b>Локальный мост недоступен</b><p>' + esc(studioReady.error || 'Студия не ответила.') + '</p><p>Запусти 11_Studio/start_studio.bat и повтори.</p></div>';
+    studioSetModal(studioModalShell('Публикация · ' + planId, esc(title), bad, '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button><button class="btn btn-primary btn-sm" type="button" data-action="studio-publish-plan" data-plan-id="' + attr(planId) + '">Проверить снова</button>'));
+    return;
+  }
+  const st = calState(it);
+  const body = '<div class="studio-alert bad"><b>Материал ещё не подготовлен</b><p>Кнопка теперь есть всегда, но отправлять пока нечего: в каталоге Студии нет готового файла и подписей для <b>' + esc(it.id) + ' · ' + esc(title) + '</b>.</p></div><div class="studio-publish-intro" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"><span class="pill">' + esc((STAGES[st.stage] || {}).label || st.stage || '') + '</span><span class="pill">' + esc(it.format || 'формат не указан') + '</span><span class="pill">' + esc((it.platforms || []).join(' · ') || 'площадки не указаны') + '</span></div><p>Нужны файл, обложка и подписи. Как только материал появится в каталоге Студии, эта же кнопка откроет выбор площадок; все доступные площадки будут отмечены заранее.</p>';
+  studioSetModal(studioModalShell('Публикация · ' + planId, esc(title), body, '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Понятно</button><button class="btn btn-primary btn-sm" type="button" data-action="studio-publish-plan" data-plan-id="' + attr(planId) + '">Проверить снова</button>'));
+}
+
 function studioDraftGet(m, plat) {
   const d = (studioDrafts[m.id] && studioDrafts[m.id][plat]) || {};
   const pub = (m.publicationCards || {})[plat] || {};
@@ -665,6 +682,8 @@ function ic(name, cls) {
   return '<svg class="ic ' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON_PATHS[name] || '') + '</svg>';
 }
 function iconForChannel(id) {
+  if (id === 'tiktok') return '<span class="letter">TT</span>';
+  if (id === 'threads') return '<span class="letter">@</span>';
   if (id === 'vk') return '<span class="letter">VK</span>';
   const map = { instagram: 'instagram', youtube: 'youtube', telegram: 'telegram', rustore: 'store', site: 'globe', landing: 'link' };
   return ic(map[id] || 'globe');
@@ -1761,6 +1780,7 @@ function filteredCalendar() {
 function calendarRow(item) {
   const d = formatCalDay(item.date); const st = STAGES[calState(item).stage] || STAGES.planned; const ti = typeInfo(item.type);
   const options = STAGE_ORDER.map(k => '<option value="' + k + '"' + (calState(item).stage === k ? ' selected' : '') + '>' + STAGES[k].label + '</option>').join('');
+  const calReady = studioReadyForPlan(item.id); const calPubAction = calState(item).stage === 'published' ? '' : '<button class="btn btn-primary btn-xs" style="white-space:nowrap" type="button" data-action="studio-publish-plan" data-plan-id="' + attr(item.id) + '">' + ic('send') + ' Опубликовать</button>';
   return `<div class="cal-row" data-calendar-id="${esc(item.id)}" role="button" tabindex="0" aria-label="${attr(item.id + ': ' + item.title)}">
     <div class="cal-date"><b>${d.day}</b><span>${d.month}</span><em>${esc(item.timeMsk)}</em></div>
     <div class="cal-body">
@@ -1769,6 +1789,7 @@ function calendarRow(item) {
       <div class="cal-sub"><span>${esc(item.id)}</span><span class="dot"></span><span>${esc(item.platforms.slice(0, 3).join(' · '))}${item.platforms.length > 3 ? ' +' + (item.platforms.length - 3) : ''}</span>${calState(item).url ? '<span class="dot"></span><span class="pill pill-green">ссылка есть</span>' : ''}</div>
     </div>
     <div class="cal-actions">
+      ${calPubAction}
       <select class="stage-select ${st.cls}" data-calendar-stage="${esc(item.id)}" aria-label="Статус публикации">${options}</select>
       <span class="cal-arrow">${ic('right')}</span>
     </div>
@@ -1788,9 +1809,13 @@ function viewPublications() {
   const rpCaps = (data.publicationCaptions && data.publicationCaptions.reels_4rules) || {};
   const rpPlats = FILM_PLATFORMS.filter(p => normCap(rpCaps[p.id]));
   const rs = filmState('reel-4rules');
+  const archiveAllDone = filmDone >= filmMax && FILM_PLATFORMS.every(p => rs[p.id]);
+  const archiveOpen = archiveAllDone ? '<details class="publication-archive" style="margin-top:16px"><summary style="cursor:pointer;font-weight:700;padding:10px 0">Архив · фильм и ролик «4 правила выживания» уже опубликованы — развернуть</summary>' : '';
+  const archiveClose = archiveAllDone ? '</details>' : '';
   const reelMarks = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (rs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="reel-4rules" data-platform="' + p.id + '" title="Переключить статус «Опубликовано»: ' + p.label + '"><span class="check">' + (rs[p.id] ? ic('check') : '') + '</span>' + esc(p.label) + '</button>').join('');
   return `
   ${studioTodayPanelHtml()}
+  ${archiveOpen}
   <section class="section">
     <div class="sec-head">
       <div><div class="eyebrow">ГЛАВНЫЙ КОНТЕНТ</div><h2>Фильм «История одного забега»</h2><p>${filmParts.length} части · вертикальные и горизонтальные нарезки · подписи и UTM из релиз-кита. Отмечай площадки по мере публикации.</p></div>
@@ -1810,6 +1835,7 @@ function viewPublications() {
       <div class="reel-caps-actions">${studioMaterial('reel-4rules') ? '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="reel-4rules">' + ic('send') + ' Опубликовать ролик</button>' : ''}${rpPlats.map(p => '<button class="btn btn-soft btn-sm" type="button" data-action="open-reel-captions" data-platform="' + p.id + '">' + esc(CAP_PLATFORM_LABELS[p.id]) + ' ' + ic('copy') + '</button>').join('')}</div>
     </div>
   </section>` : ''}
+  ${archiveClose}
   <section class="section" id="calendar">
     <div class="sec-head">
       <div><div class="eyebrow">30 ДНЕЙ · 22.12.2026 — 20.01.2027</div><h2>Контент-план</h2><p>44 публикации: Reels, посты, сторис и заметки о разработке. Клик по карточке открывает редактор: можно менять дату, время, статус, площадки, подпись и сценарий, добавлять и удалять публикации.</p></div>
@@ -1823,7 +1849,7 @@ function viewPublications() {
     </div>
     <div class="cal-summary"><span>Показано <b>${filtered.length}</b> из <b>${allCalendar().length}</b></span><span class="dot-sep"></span><span>В плане: <b>${counts.todo}</b></span><span class="dot-sep"></span><span>Готово: <b>${counts.ready}</b></span><span class="dot-sep"></span><span>Опубликовано: <b>${counts.published}</b></span></div>
     <div class="cal-list">${rows}</div>
-    <div class="cal-note"><b>Как это работает:</b> статус меняется прямо в строке; клик по карточке открывает полный редактор (дата, время, тип, площадки, статус, подпись, сценарий, ссылка). Неделя пересчитывается от даты автоматически; публикации на сегодня сами появляются в «Фокусе». Без отдельного «да» владельца ничего не публикуем.</div>
+    <div class="cal-note"><b>Как это работает:</b> статус меняется прямо в строке; клик по карточке открывает полный редактор (дата, время, тип, площадки, статус, подпись, сценарий, ссылка). Неделя пересчитывается от даты автоматически; публикации на сегодня сами появляются в «Фокусе». Кнопка «Опубликовать» есть у каждой неопубликованной строки. Для видео и постов доступные каналы отмечаются заранее; специальные форматы (например, Story с нативным опросом) публикуются там, где формат поддерживается.</div>
   </section>`;
 }
 
@@ -2033,8 +2059,25 @@ function channelCard(c) {
     </div>
   </article>`;
 }
+function crosspostSectionHtml() {
+  const cp = data.crosspost;
+  if (!cp || !Array.isArray(cp.items) || !cp.items.length) return '';
+  const cards = cp.items.map(function (it, idx) {
+    const files = (it.mediaPaths || []).map(function (p) {
+      return '<div class="path-row" style="gap:8px"><span class="path-label">' + (it.kind === 'video' ? 'MP4' : 'PNG') + '</span><span class="path-value" style="word-break:break-all">' + esc(p) + '</span><button class="copy-btn" type="button" data-copy="' + attr(p) + '" data-copy-msg="Путь к файлу скопирован" title="Скопировать путь">' + ic('copy') + '</button></div>';
+    }).join('');
+    const prior = (it.publishedOn || []).map(function (p) { return '<a href="' + attr(p.url) + '" target="_blank" rel="noopener noreferrer">' + esc(p.platform) + ' ↗</a>'; }).join(' · ');
+    const tg = '<div class="caption-card"><div class="caption-card-head"><strong>Threads · ' + esc(it.threadsChars || 0) + ' симв.</strong><button class="btn btn-soft btn-xs" type="button" data-copy="' + attr(it.threadsFull || '') + '" data-copy-msg="Текст Threads скопирован">' + ic('copy') + ' Копировать</button></div><div style="white-space:pre-wrap;line-height:1.5;font-size:12px">' + esc(it.threadsFull || '') + '</div></div>';
+    const tk = '<div class="caption-card"><div class="caption-card-head"><strong>TikTok · описание и хештеги · ' + esc(it.tiktokChars || 0) + ' симв.</strong><button class="btn btn-soft btn-xs" type="button" data-copy="' + attr(it.tiktokFull || '') + '" data-copy-msg="Описание TikTok скопировано">' + ic('copy') + ' Копировать</button></div><div style="white-space:pre-wrap;line-height:1.5;font-size:12px">' + esc(it.tiktokFull || '') + '</div><div class="detail-value" style="margin-top:6px">Хук: ' + esc(it.tiktokHook || '') + '</div></div>';
+    return '<details class="crosspost-item" style="border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--panel)"><summary style="cursor:pointer;font-weight:700">' + (idx + 1) + '. ' + esc(it.title || it.id) + ' <span style="font-weight:400;color:var(--muted)">· ' + esc(it.date || '') + ' · ' + (it.kind === 'video' ? 'видео' : 'карусель, 3 слайда') + '</span></summary><div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:8px"><span class="pill">TikTok · подготовлено</span><span class="pill">Threads · подготовлено</span></div><div class="detail-value" style="margin-top:6px">' + esc(it.sourceNote || '') + (prior ? ' Ранее опубликовано: ' + prior : '') + '</div>' + (files ? '<div style="margin-top:8px"><b>Чистые файлы для загрузки:</b>' + files + '</div>' : '') + '<div style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:10px">' + tg + tk + '</div></details>';
+  }).join('');
+  const cpNote = cp.status === 'prepared_not_published' ? 'Подготовлено к публикации · отправка ещё не выполнялась' : 'Готово';
+  return '<section class="section" id="threads-tiktok-archive"><div class="sec-head"><div><div class="eyebrow">АРХИВ ПУБЛИКАЦИЙ · TIKTOK И THREADS</div><h2>Ранее опубликованный контент — готовые адаптации</h2><p>' + esc(cp.note || '') + '</p></div><div class="sec-side"><span class="pill pill-green">' + (cp.items || []).length + ' материалов</span><span class="pill">' + esc(cpNote) + '</span></div></div><div class="studio-alert" style="margin-bottom:10px"><b>TikTok @zgamesru подключён в браузере.</b> Публикация роликов — через веб-загрузку TikTok. <b>Threads</b> ждёт разблокировки Instagram; после входа тексты уже готовы. Для новых площадок берите только файлы из <code>media_clean/</code>.</div><div style="display:grid;gap:8px">' + cards + '</div></section>';
+}
+
 function viewChannels() {
   const channelsHtml = getColl('channels').map(channelCard).join('');
+  const crosspostHtml = crosspostSectionHtml();
   const pubHtml = getColl('published').map(p => `<div class="published-row"><span class="pub-status ${p.status === 'warn' ? 'warn' : ''}" title="${p.status === 'warn' ? 'Есть замечание' : 'Опубликовано'}"></span><span class="pub-platform ${esc(p.platform.toLowerCase())}">${esc(p.platform)}</span><div class="pub-main"><div class="pub-title">${esc(p.title)}</div><div class="pub-note">${esc(p.note)}</div><div class="pub-actions"><a class="pub-link" href="${attr(p.url)}" target="_blank" rel="noopener noreferrer">Открыть ${ic('external')}</a><button class="copy-btn" type="button" data-copy="${attr(p.url)}" data-copy-msg="Ссылка скопирована" title="Скопировать ссылку">${ic('copy')}</button><button class="copy-btn" type="button" data-action="edit-collection" data-kind="published" data-id="${attr(p.id)}" title="Редактировать запись" aria-label="Редактировать запись">${ic('edit')}</button></div></div></div>`).join('');
   const pr = getColl('prWave').map(item => Object.assign({}, item, { current: prState(item) }));
   const sentCount = pr.filter(p => ['awaiting', 'replied', 'declined'].includes(p.current.status)).length;
@@ -2084,6 +2127,7 @@ function viewChannels() {
     <div class="sec-head"><div><div class="eyebrow">ОФИЦИАЛЬНЫЕ КАНАЛЫ</div><h2>Где мы есть</h2><p>Ссылки, метрики и что проверить. Открываются в новой вкладке; иконка копирует ссылку. Карточки можно редактировать, добавлять и удалять.</p></div><div class="sec-side"><span class="pill">обновлено 22.12.2026</span><button class="btn btn-primary btn-sm" type="button" data-action="new-collection" data-kind="channels">${ic('plus')} Канал</button></div></div>
     <div class="channel-grid">${channelsHtml}</div>
   </section>
+  ${crosspostHtml}
   <section class="section">
     <div class="sec-head"><div><div class="eyebrow">ОПУБЛИКОВАНО</div><h2>Журнал публикаций</h2><p>Ссылки на уже вышедшие материалы. Жёлтая точка — есть что улучшить (подпись/ссылка). Записи можно добавлять и редактировать.</p></div><div class="sec-side"><span class="pill pill-green">${getColl('published').length} ссылок</span><button class="btn btn-primary btn-sm" type="button" data-action="new-collection" data-kind="published">${ic('plus')} Запись</button></div></div>
     <div class="published-list">${pubHtml}</div>
@@ -2874,6 +2918,7 @@ function handleClick(e) {
     if (act === 'studio-refresh') { studioRefresh(true); return; }
     if (act === 'studio-start') { studioStart(); return; }
     if (act === 'studio-publish') { studioOpenPublish(actEl.dataset.readyId); return; }
+    if (act === 'studio-publish-plan') { studioOpenPlanPublish(actEl.dataset.planId); return; }
     if (act === 'studio-publish-confirm') { studioPublishConfirm(actEl.dataset.readyId); return; }
     if (act === 'studio-manual-confirm') { studioManualConfirm(actEl.dataset.readyId); return; }
     if (act === 'studio-manual-mark') { studioManualMarkPublished(actEl.dataset.readyId, actEl.dataset.platform); return; }

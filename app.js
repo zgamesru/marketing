@@ -450,7 +450,7 @@ function studioShowManualPublishModal(m) {
   const intro = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(isStory ? 'STORY' : 'КАРУСЕЛЬ / ФОТО') + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div>' +
     '<div class="studio-alert warn"><b>Это реальная публикация.</b> ' + (isStory ? 'Instagram не принимает нативные стикеры-опросы через API, поэтому Story публикуется в приложении по инструкции. После публикации нажми «Story опубликована — отметить».' : 'После подтверждения Workdesk загрузит подготовленные изображения в выбранные площадки и сохранит ссылки здесь.') + '</div>' +
     '<div class="studio-pick-list">' + rows + '</div>' +
-    (isStory ? '' : '<div class="studio-publish-note">T01: 6 JPEG-слайдов 1080×1350 и подписи из пакета. Instagram — карусель через официальный API; VK — запись с шестью фото через официальный API. Ссылки вернутся в карточку плана.</div>');
+    (isStory ? '' : '<div class="studio-publish-note">Изображения и подписи уже в пакете. После подтверждения Студия отправит выбранные площадки через официальные API и сохранит ссылки в карточке плана.</div>');
   studioSetModal(studioModalShell(isStory ? 'Опубликовать Story' : 'Опубликовать материал', esc(isStory ? 'Проверь инструкцию для нативного опроса.' : 'Проверь площадки, файлы и подписи перед отправкой.'), intro, actions));
 }
 async function studioManualConfirm(readyId) {

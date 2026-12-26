@@ -2942,7 +2942,7 @@ function handleClick(e) {
   if (boardDateField) { ui.boards.dateField[ui.boards.current] = boardDateField.dataset.boardDatefield; rerender(true); return; }
   const weekTab = t.closest('[data-week]'); if (weekTab) { ui.cal.week = weekTab.dataset.week; rerender(true); return; }
   const upRow = t.closest('.up-row'); if (upRow) { openCalendarModal(upRow.dataset.calendarId); return; }
-  const calRow = t.closest('.cal-row'); if (calRow) { if (!t.closest('select,button,a,input,textarea')) openCalendarModal(calRow.dataset.calendarId); return; }
+  const calRow = t.closest('.cal-row'); if (calRow && !t.closest('select,button,a,input,textarea')) { openCalendarModal(calRow.dataset.calendarId); return; }
   const kcard = t.closest('.kcard'); if (kcard && !t.closest('button,a,input,select,textarea')) { openItemModal(kcard.dataset.itemId); return; }
   const noteSelect = t.closest('[data-note-select]'); if (noteSelect) { ui.notes.selectedId = noteSelect.dataset.noteSelect; ui.notes.justCreated = false; renderView(); return; }
   const openNote = t.closest('[data-open-note]'); if (openNote) { ui.notes.selectedId = openNote.dataset.openNote; ui.notes.search = ''; navigate('notes'); return; }

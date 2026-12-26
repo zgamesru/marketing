@@ -224,6 +224,41 @@ function studioTodayPanelHtml() {
   }
   return '<section class="section studio-today-section" id="today-publish"><div class="sec-head"><div><div class="eyebrow">ПЛАН НА СЕГОДНЯ · ' + esc(tk) + '</div><h2>Что публикуем сегодня</h2><p>Сначала сверься с планом. У каждого материала дня есть кнопка «Опубликовать…» — независимо от статуса и готовности файла. Если материал уже в каталоге, откроется выбор площадок (все доступные отмечены заранее); если ещё нет — окно покажет, что осталось подготовить.</p></div><div class="sec-side"><span class="pill">' + items.length + ' в плане</span></div></div>' + studioBridgeHtml() + body + studioTodayPublishedHtml(items) + '</section>';
 }
+function crosspostQueueHtml() {
+  const cp = data.crosspost;
+  if (!cp || !Array.isArray(cp.items) || !cp.items.length) return '';
+  const items = cp.items.slice().sort(function (a, b) { return (Number(a.queueOrder) || 0) - (Number(b.queueOrder) || 0); });
+  const readyOk = studioReady.state === 'ok';
+  let publishedSlots = 0;
+  const totalSlots = items.length * 2;
+  const cards = items.map(function (it, i) {
+    const mid = it.readyId || ''; const m = studioMaterial(mid);
+    let badges = '';
+    ['tiktok', 'threads'].forEach(function (p) {
+      const pub = m && m.published ? m.published[p] : null;
+      const pinfo = m && m.platforms ? m.platforms[p] : null;
+      let label = studioLabel(p); let cls = 'pill';
+      if (pub) { publishedSlots++; cls = 'pill pill-green'; label = '✓ ' + label + ' · опубликовано'; }
+      else if (!readyOk) { label = label + ' · проверяю…'; }
+      else if (pinfo && pinfo.ready && studioConnReady(p)) { cls = 'pill pill-green'; label = label + ' · готово'; }
+      else if (!studioConnReady(p)) { cls = 'pill pill-red'; label = label + ' · нет подключения'; }
+      else { cls = 'pill pill-red'; label = label + ' · файл не готов'; }
+      badges += '<span class="' + cls + '">' + esc(label) + '</span>';
+    });
+    const prior = Array.from(new Set((it.publishedOn || []).map(function (p) { return p.platform; }).filter(Boolean))).join(' · ');
+    let btn = '';
+    if (readyOk && m) {
+      const can = studioHasAvailable(m);
+      btn = '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="' + attr(mid) + '"' + (can ? '' : ' disabled') + '>' + (can ? ic('send') + ' Опубликовать…' : '✓ Опубликовано') + '</button>' +
+        '<span class="studio-hint">' + (can ? 'Откроет выбор площадок: TikTok, Threads' : 'Все доступные площадки уже отмечены') + '</span>';
+    } else {
+      btn = '<button class="btn btn-primary btn-sm" type="button" data-action="studio-publish" data-ready-id="' + attr(mid) + '" disabled>' + ic('send') + ' Опубликовать…</button><span class="studio-hint">' + (readyOk ? 'Материал не найден в каталоге Студии' : 'Проверяю локальный мост Студии…') + '</span>';
+    }
+    return '<article class="studio-today-item" id="queue-card-' + attr(mid) + '"><div class="studio-today-head"><div class="studio-today-time"><b>' + String(i + 1).padStart(2, '0') + '</b><span>шаг</span></div><div class="studio-today-main"><div class="studio-today-top"><span class="eyebrow">ОЧЕРЕДЬ · TIKTOK + THREADS</span><span class="pill pill-cream">' + esc(it.date || '') + '</span></div><h3>' + esc(it.title || it.id) + '</h3><div class="studio-today-meta"><span>Ранее опубликовано: ' + esc(prior || '—') + '</span></div></div></div><div class="studio-ready-block"><div class="studio-ready-files">' + badges + '</div><div class="studio-today-actions">' + btn + '</div></div></article>';
+  }).join('');
+  return '<section class="section studio-today-section" id="crosspost-queue"><div class="sec-head"><div><div class="eyebrow">ОЧЕРЕДЬ ПУБЛИКАЦИЙ · TIKTOK + THREADS</div><h2>Ранее опубликованные материалы — по порядку</h2><p>Ничего не опубликовано заранее. Проходи карточки по порядку и нажимай «Опубликовать…»: откроется обычное окно с TikTok и Threads. Без твоего подтверждения «Опубликовать сейчас →» ничего не отправится. Для TikTok по умолчанию подставлена обложка из очереди; два карусельных поста подготовлены как вертикальные видео-слайдшоу.</p></div><div class="sec-side"><span class="pill">' + items.length + ' материалов</span><span class="pill">1 → ' + items.length + '</span></div></div><div class="studio-bridge ok" style="margin-bottom:12px"><div class="studio-bridge-main"><i class="status-dot lime"></i><b>Опубликовано ' + publishedSlots + ' из ' + totalSlots + ' площадок очереди</b></div><span class="small muted">Очередь показывает текущие статусы из Студии</span></div><div class="studio-today-list">' + cards + '</div></section>';
+}
+
 function studioSetModal(html) { const root = $('#modal-root'); if (root) root.innerHTML = html; updateBodyLock(); }
 function studioModalShell(title, subtitle, bodyHtml, actionsHtml) {
   return '<div class="modal-backdrop studio-modal-backdrop"><div class="modal studio-modal" role="dialog" aria-modal="true" aria-label="' + attr(title) + '"><div class="modal-head"><div class="modal-head-main"><div class="modal-eyebrow">WORKDESK STUDIO · ЛОКАЛЬНЫЙ МОСТ</div><div class="modal-title">' + esc(title) + '</div>' + (subtitle ? '<div class="modal-sub">' + subtitle + '</div>' : '') + '</div><button class="modal-close" type="button" data-action="close-modal" aria-label="Закрыть">' + ic('x') + '</button></div><div class="modal-body">' + bodyHtml + '</div>' + (actionsHtml ? '<div class="modal-actions">' + actionsHtml + '</div>' : '') + '</div></div>';
@@ -1815,6 +1850,7 @@ function viewPublications() {
   const reelMarks = FILM_PLATFORMS.map(p => '<button class="plat-btn' + (rs[p.id] ? ' active' : '') + '" type="button" data-action="toggle-film" data-film-id="reel-4rules" data-platform="' + p.id + '" title="Переключить статус «Опубликовано»: ' + p.label + '"><span class="check">' + (rs[p.id] ? ic('check') : '') + '</span>' + esc(p.label) + '</button>').join('');
   return `
   ${studioTodayPanelHtml()}
+  ${crosspostQueueHtml()}
   ${archiveOpen}
   <section class="section">
     <div class="sec-head">
@@ -2072,7 +2108,7 @@ function crosspostSectionHtml() {
     return '<details class="crosspost-item" style="border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--panel)"><summary style="cursor:pointer;font-weight:700">' + (idx + 1) + '. ' + esc(it.title || it.id) + ' <span style="font-weight:400;color:var(--muted)">· ' + esc(it.date || '') + ' · ' + (it.kind === 'video' ? 'видео' : 'карусель, 3 слайда') + '</span></summary><div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:8px"><span class="pill">TikTok · подготовлено</span><span class="pill">Threads · подготовлено</span></div><div class="detail-value" style="margin-top:6px">' + esc(it.sourceNote || '') + (prior ? ' Ранее опубликовано: ' + prior : '') + '</div>' + (files ? '<div style="margin-top:8px"><b>Чистые файлы для загрузки:</b>' + files + '</div>' : '') + '<div style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:10px">' + tg + tk + '</div></details>';
   }).join('');
   const cpNote = cp.status === 'prepared_not_published' ? 'Подготовлено к публикации · отправка ещё не выполнялась' : 'Готово';
-  return '<section class="section" id="threads-tiktok-archive"><div class="sec-head"><div><div class="eyebrow">АРХИВ ПУБЛИКАЦИЙ · TIKTOK И THREADS</div><h2>Ранее опубликованный контент — готовые адаптации</h2><p>' + esc(cp.note || '') + '</p></div><div class="sec-side"><span class="pill pill-green">' + (cp.items || []).length + ' материалов</span><span class="pill">' + esc(cpNote) + '</span></div></div><div class="studio-alert" style="margin-bottom:10px"><b>TikTok @zgamesru подключён в браузере.</b> Публикация роликов — через веб-загрузку TikTok. <b>Threads</b> ждёт разблокировки Instagram; после входа тексты уже готовы. Для новых площадок берите только файлы из <code>media_clean/</code>.</div><div style="display:grid;gap:8px">' + cards + '</div></section>';
+  return '<section class="section" id="threads-tiktok-archive"><div class="sec-head"><div><div class="eyebrow">АРХИВ ПУБЛИКАЦИЙ · TIKTOK И THREADS</div><h2>Ранее опубликованный контент — готовые адаптации</h2><p>' + esc(cp.note || '') + '</p></div><div class="sec-side"><span class="pill pill-green">' + (cp.items || []).length + ' материалов</span><span class="pill">' + esc(cpNote) + '</span></div></div><div class="studio-alert" style="margin-bottom:10px"><b>TikTok и Threads @zgamesru подключены в Studio; автопубликация проверена 26.12.2026.</b> Опубликовать материалы можно по очереди в разделе «Публикации» → «Ранее опубликованные материалы — по порядку». Здесь — архив для копирования; берите только файлы из <code>media_clean/</code>.</div><div style="display:grid;gap:8px">' + cards + '</div></section>';
 }
 
 function viewChannels() {

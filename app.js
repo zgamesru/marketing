@@ -404,7 +404,7 @@ function studioShowManualProgress(m, chosen) {
     const info = (m.platforms && m.platforms[plat]) || {};
     return '<div class="studio-progress-row"><span class="studio-pf">' + esc(studioLabel(plat)) + '</span><div><b>' + esc(info.details || m.title || '') + '</b></div></div>';
   }).join('');
-  const body = '<div class="studio-progress"><span class="studio-spinner"></span><div><b>Публикую подготовленные материалы</b><p>Загружаю изображения через официальный API. Это может занять 1–3 минуты; не закрывай вкладку. Ссылки и статус появятся в результате.</p></div></div><div class="studio-progress-list">' + rows + '</div>';
+  const body = '<div class="studio-progress"><span class="studio-spinner"></span><div><b>Публикую подготовленные материалы</b><p>Загружаю подготовленные файлы через официальные API и браузерный мост. Это может занять 1–3 минуты для изображений и дольше для видео; не закрывай вкладку. Ссылки и статус появятся в результате.</p></div></div><div class="studio-progress-list">' + rows + '</div>';
   studioSetModal(studioModalShell('Публикуем…', esc(m.title || ''), body, ''));
 }
 function studioShowManualPublishModal(m) {
@@ -447,10 +447,10 @@ function studioShowManualPublishModal(m) {
   let actions = '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button>';
   if (selectableAny) actions += '<button class="btn btn-primary btn-sm" type="button" data-action="studio-manual-confirm" data-ready-id="' + attr(m.id) + '">' + ic('send') + ' Опубликовать сейчас →</button>';
   else if (manualPlatforms.length) actions += '<button class="btn btn-primary btn-sm" type="button" data-action="studio-manual-mark" data-ready-id="' + attr(m.id) + '" data-platform="' + attr(manualPlatforms[0]) + '">✓ Story опубликована — отметить</button>';
-  const intro = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(isStory ? 'STORY' : 'КАРУСЕЛЬ / ФОТО') + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div>' +
-    '<div class="studio-alert warn"><b>Это реальная публикация.</b> ' + (isStory ? 'Instagram не принимает нативные стикеры-опросы через API, поэтому Story публикуется в приложении по инструкции. После публикации нажми «Story опубликована — отметить».' : 'После подтверждения Workdesk загрузит подготовленные изображения в выбранные площадки и сохранит ссылки здесь.') + '</div>' +
+  const intro = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(isStory ? 'STORY' : 'КАРУСЕЛЬ / ФОТО / ВИДЕО') + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div>' +
+    '<div class="studio-alert warn"><b>Это реальная публикация.</b> ' + (isStory ? 'Instagram не принимает нативные стикеры-опросы через API, поэтому Story публикуется в приложении по инструкции. После публикации нажми «Story опубликована — отметить».' : 'После подтверждения Workdesk отправит подготовленные файлы в выбранные площадки и сохранит ссылки здесь.') + '</div>' +
     '<div class="studio-pick-list">' + rows + '</div>' +
-    (isStory ? '' : '<div class="studio-publish-note">Изображения и подписи уже в пакете. После подтверждения Студия отправит выбранные площадки через официальные API и сохранит ссылки в карточке плана.</div>');
+    (isStory ? '' : '<div class="studio-publish-note">Подготовленные файлы и подписи уже в пакете. После подтверждения Студия отправит выбранные площадки через официальные API или браузерный мост и сохранит ссылки в карточке плана.</div>');
   studioSetModal(studioModalShell(isStory ? 'Опубликовать Story' : 'Опубликовать материал', esc(isStory ? 'Проверь инструкцию для нативного опроса.' : 'Проверь площадки, файлы и подписи перед отправкой.'), intro, actions));
 }
 async function studioManualConfirm(readyId) {

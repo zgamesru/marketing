@@ -256,7 +256,7 @@ function crosspostQueueHtml() {
     }
     return '<article class="studio-today-item" id="queue-card-' + attr(mid) + '"><div class="studio-today-head"><div class="studio-today-time"><b>' + String(i + 1).padStart(2, '0') + '</b><span>шаг</span></div><div class="studio-today-main"><div class="studio-today-top"><span class="eyebrow">ОЧЕРЕДЬ · TIKTOK + THREADS</span><span class="pill pill-cream">' + esc(it.date || '') + '</span></div><h3>' + esc(it.title || it.id) + '</h3><div class="studio-today-meta"><span>Ранее опубликовано: ' + esc(prior || '—') + '</span></div></div></div><div class="studio-ready-block"><div class="studio-ready-files">' + badges + '</div><div class="studio-today-actions">' + btn + '</div></div></article>';
   }).join('');
-  return '<section class="section studio-today-section" id="crosspost-queue"><div class="sec-head"><div><div class="eyebrow">ОЧЕРЕДЬ ПУБЛИКАЦИЙ · TIKTOK + THREADS</div><h2>Ранее опубликованные материалы — по порядку</h2><p>Ничего не опубликовано заранее. Проходи карточки по порядку и нажимай «Опубликовать…»: откроется обычное окно с TikTok и Threads. Без твоего подтверждения «Опубликовать сейчас →» ничего не отправится. Лимит браузерной загрузки — 50 МиБ на файл; все 11 видео очереди ужаты ниже лимита. Для TikTok по умолчанию подставлена обложка из очереди; два карусельных поста подготовлены как вертикальные видео-слайдшоу.</p></div><div class="sec-side"><span class="pill">' + items.length + ' материалов</span><span class="pill">1 → ' + items.length + '</span></div></div><div class="studio-bridge ok" style="margin-bottom:12px"><div class="studio-bridge-main"><i class="status-dot lime"></i><b>Опубликовано ' + publishedSlots + ' из ' + totalSlots + ' площадок очереди</b></div><span class="small muted">Очередь показывает текущие статусы из Студии</span></div><div class="studio-today-list">' + cards + '</div></section>';
+  return '<section class="section studio-today-section" id="crosspost-queue"><div class="sec-head"><div><div class="eyebrow">ОЧЕРЕДЬ ПУБЛИКАЦИЙ · TIKTOK + THREADS</div><h2>Ранее опубликованные материалы — по порядку</h2><p>Ничего не опубликовано заранее. Проходи карточки по порядку и нажимай «Опубликовать…»: откроется обычное окно с TikTok и Threads. Без твоего подтверждения «Опубликовать сейчас →» ничего не отправится. Лимит браузерной загрузки — 50 МиБ на файл; все 11 видео очереди ужаты ниже лимита. Для TikTok по умолчанию подставлена обложка из очереди; все материалы очереди — вертикальные видео.</p></div><div class="sec-side"><span class="pill">' + items.length + ' материалов</span><span class="pill">1 → ' + items.length + '</span></div></div><div class="studio-bridge ok" style="margin-bottom:12px"><div class="studio-bridge-main"><i class="status-dot lime"></i><b>Опубликовано ' + publishedSlots + ' из ' + totalSlots + ' площадок очереди</b></div><span class="small muted">Очередь показывает текущие статусы из Студии</span></div><div class="studio-today-list">' + cards + '</div></section>';
 }
 
 function studioSetModal(html) { const root = $('#modal-root'); if (root) root.innerHTML = html; updateBodyLock(); }
@@ -398,17 +398,22 @@ function studioShowPublishModal(m) {
   const body = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(kindLabel) + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div><div class="studio-alert warn"><b>Это реальная публикация.</b> Отметь площадки, проверь путь, подпись и обложку. После подтверждения Студия сама загрузит указанный файл, а ссылка и статус вернутся сюда. Опубликованные площадки затемнены и защищены от случайного снятия; для изменения статуса используйте отдельную кнопку «Снять отметку «Опубликовано»».</div><div class="studio-pick-list">' + rows + '</div><div class="studio-publish-note">Для Telegram большие файлы берутся из подготовленной компактной копии. Для VK, YouTube, Instagram, TikTok и Threads в фильмах используется вертикальный мастер. YouTube, Instagram и Threads-видео идут через API/браузерный мост; TikTok и Threads публикуются через уже авторизованный браузер. Для Instagram видео и обложка отдаются по публичной HTTPS-ссылке из Студии; TikTok использует выбранную обложку, Threads — кадр видео.</div>';
   studioSetModal(studioModalShell('Опубликовать материал', 'Проверь площадки, файлы, подписи и обложку перед отправкой.', body, actions));
 }
-function studioIsManual(m) { return !!(m && (m.kind === 'manual_carousel' || m.kind === 'manual_story')); }
+function studioIsManual(m) { return !!(m && (m.kind === 'manual_video' || m.kind === 'manual_carousel' || m.kind === 'manual_story')); }
 function studioShowManualProgress(m, chosen) {
   const rows = chosen.map(function (plat) {
     const info = (m.platforms && m.platforms[plat]) || {};
     return '<div class="studio-progress-row"><span class="studio-pf">' + esc(studioLabel(plat)) + '</span><div><b>' + esc(info.details || m.title || '') + '</b></div></div>';
   }).join('');
-  const body = '<div class="studio-progress"><span class="studio-spinner"></span><div><b>Публикую подготовленные материалы</b><p>Загружаю подготовленные файлы через официальные API и браузерный мост. Это может занять 1–3 минуты для изображений и дольше для видео; не закрывай вкладку. Ссылки и статус появятся в результате.</p></div></div><div class="studio-progress-list">' + rows + '</div>';
+  const isVideo = m.kind === 'manual_video';
+  const progressNote = isVideo
+    ? 'Отправляю вертикальное видео через официальный API или браузерный мост. Загрузка большого файла может занять несколько минут; не закрывай вкладку. Ссылки и статус появятся в результате.'
+    : 'Загружаю подготовленные файлы через официальные API и браузерный мост. Это может занять несколько минут; не закрывай вкладку. Ссылки и статус появятся в результате.';
+  const body = '<div class="studio-progress"><span class="studio-spinner"></span><div><b>Публикую подготовленный материал</b><p>' + progressNote + '</p></div></div><div class="studio-progress-list">' + rows + '</div>';
   studioSetModal(studioModalShell('Публикуем…', esc(m.title || ''), body, ''));
 }
 function studioShowManualPublishModal(m) {
   const isStory = m.kind === 'manual_story';
+  const isVideo = m.kind === 'manual_video';
   let rows = ''; let selectableAny = false; let manualPlatforms = [];
   STUDIO_ORDER.forEach(function (plat) {
     const info = m.platforms ? m.platforms[plat] : null; if (!info) return;
@@ -447,11 +452,15 @@ function studioShowManualPublishModal(m) {
   let actions = '<button class="btn btn-ghost btn-sm" type="button" data-action="close-modal">Закрыть</button>';
   if (selectableAny) actions += '<button class="btn btn-primary btn-sm" type="button" data-action="studio-manual-confirm" data-ready-id="' + attr(m.id) + '">' + ic('send') + ' Опубликовать сейчас →</button>';
   else if (manualPlatforms.length) actions += '<button class="btn btn-primary btn-sm" type="button" data-action="studio-manual-mark" data-ready-id="' + attr(m.id) + '" data-platform="' + attr(manualPlatforms[0]) + '">✓ Story опубликована — отметить</button>';
-  const intro = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(isStory ? 'STORY' : 'КАРУСЕЛЬ / ФОТО / ВИДЕО') + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div>' +
-    '<div class="studio-alert warn"><b>Это реальная публикация.</b> ' + (isStory ? 'Instagram не принимает нативные стикеры-опросы через API, поэтому Story публикуется в приложении по инструкции. После публикации нажми «Story опубликована — отметить».' : 'После подтверждения Workdesk отправит подготовленные файлы в выбранные площадки и сохранит ссылки здесь.') + '</div>' +
+  const kindEyebrow = isStory ? 'STORY' : (isVideo ? 'ВЕРТИКАЛЬНОЕ ВИДЕО' : 'МАТЕРИАЛ');
+  const warnText = isStory
+    ? 'Instagram не принимает нативные стикеры-опросы через API, поэтому Story публикуется в приложении по инструкции. После публикации нажми «Story опубликована — отметить».'
+    : (isVideo ? 'После подтверждения Workdesk отправит вертикальное видео в выбранные площадки и сохранит ссылки здесь.' : 'После подтверждения Workdesk отправит подготовленные файлы в выбранные площадки и сохранит ссылки здесь.');
+  const intro = '<div class="studio-publish-intro"><div><div class="eyebrow">' + esc(kindEyebrow) + '</div><h3>' + esc(m.title || '') + '</h3></div><span class="pill">' + esc(m.id) + '</span></div>' +
+    '<div class="studio-alert warn"><b>Это реальная публикация.</b> ' + warnText + '</div>' +
     '<div class="studio-pick-list">' + rows + '</div>' +
-    (isStory ? '' : '<div class="studio-publish-note">Подготовленные файлы и подписи уже в пакете. После подтверждения Студия отправит выбранные площадки через официальные API или браузерный мост и сохранит ссылки в карточке плана.</div>');
-  studioSetModal(studioModalShell(isStory ? 'Опубликовать Story' : 'Опубликовать материал', esc(isStory ? 'Проверь инструкцию для нативного опроса.' : 'Проверь площадки, файлы и подписи перед отправкой.'), intro, actions));
+    (isStory ? '' : '<div class="studio-publish-note">' + (isVideo ? 'Видео и подписи уже в пакете. После подтверждения Студия отправит выбранные площадки через официальный API или браузерный мост и сохранит ссылки в карточке плана.' : 'Подготовленные файлы и подписи уже в пакете. После подтверждения Студия отправит выбранные площадки через официальные API или браузерный мост и сохранит ссылки в карточке плана.') + '</div>');
+  studioSetModal(studioModalShell(isStory ? 'Опубликовать Story' : (isVideo ? 'Опубликовать видео' : 'Опубликовать материал'), esc(isStory ? 'Проверь инструкцию для нативного опроса.' : 'Проверь площадки, файлы и подписи перед отправкой.'), intro, actions));
 }
 async function studioManualConfirm(readyId) {
   if (studioPublishBusy) return;
@@ -1128,7 +1137,7 @@ function updateCalendarItem(id, patch) {
 }
 function createCalendarItem(fields) {
   const tk = todayKey(); const now = new Date().toISOString(); const id = 'cal-' + Date.now();
-  const item = Object.assign({ id, date: tk, timeMsk: '12:00', type: 'Текстовый пост', pillar: 'D Студия и разработка', title: 'Новая публикация', format: '', durationSec: '', platforms: ['Instagram'], source: '', cta: '', initialStatus: '', initialStage: 'planned', stage: 'planned', notes: '', body: '', caption: '', contentDoc: '04_Content/posts.md', url: '', createdAt: now, updatedAt: now }, fields || {});
+  const item = Object.assign({ id, date: tk, timeMsk: '12:00', type: 'Reel', pillar: 'A Правила', title: 'Новый вертикальный ролик', format: 'Вертикальное видео 9:16, 1080×1920', durationSec: '20', platforms: ['Instagram Reels', 'VK Клипы', 'YouTube Shorts', 'Telegram', 'TikTok', 'Threads'], source: '', cta: '', initialStatus: '', initialStage: 'planned', stage: 'planned', notes: '', body: '', caption: '', contentDoc: '04_Content/reels_scripts.md', url: '', createdAt: now, updatedAt: now }, fields || {});
   if (!Array.isArray(state.calendarCustom)) state.calendarCustom = [];
   state.calendarCustom.push(item); saveState(); return item;
 }
@@ -1494,9 +1503,7 @@ function toggleTheme() {
 function typeInfo(type) {
   const t = String(type || '');
   if (/Reel/i.test(t)) return { label: 'Reel', cls: 'reel' };
-  if (/Stories/i.test(t)) return { label: 'Stories', cls: 'story' };
-  if (/разработ/i.test(t)) return { label: 'Разработка', cls: 'dev' };
-  return { label: 'Пост', cls: 'post' };
+  return { label: 'Видео', cls: 'reel' };
 }
 function upcomingItems(n) {
   const all = allCalendar().slice().sort((a, b) => (a.date + ' ' + a.timeMsk).localeCompare(b.date + ' ' + b.timeMsk));
@@ -1874,7 +1881,7 @@ function viewPublications() {
   ${archiveClose}
   <section class="section" id="calendar">
     <div class="sec-head">
-      <div><div class="eyebrow">30 ДНЕЙ · 22.12.2026 — 20.01.2027</div><h2>Контент-план</h2><p>44 публикации: Reels, посты, сторис и заметки о разработке. Клик по карточке открывает редактор: можно менять дату, время, статус, площадки, подпись и сценарий, добавлять и удалять публикации.</p></div>
+      <div><div class="eyebrow">30 ДНЕЙ · 22.12.2026 — 20.01.2027</div><h2>Контент-план</h2><p>Только вертикальные видео 9:16: ${allCalendar().length} публикаций (R01–R17 + D01 видео). Карусели, текстовые посты и Stories убраны. Клик по карточке открывает редактор: дата, время, статус, площадки, подпись и сценарий.</p></div>
       <div class="sec-side"><span class="pill pill-green">${counts.published} опубликовано</span><span class="pill">${counts.ready} готово</span><button class="btn btn-primary btn-sm" type="button" data-action="new-calendar">${ic('plus')} Публикация</button></div>
     </div>
     <div class="cal-toolbar">
@@ -1885,7 +1892,7 @@ function viewPublications() {
     </div>
     <div class="cal-summary"><span>Показано <b>${filtered.length}</b> из <b>${allCalendar().length}</b></span><span class="dot-sep"></span><span>В плане: <b>${counts.todo}</b></span><span class="dot-sep"></span><span>Готово: <b>${counts.ready}</b></span><span class="dot-sep"></span><span>Опубликовано: <b>${counts.published}</b></span></div>
     <div class="cal-list">${rows}</div>
-    <div class="cal-note"><b>Как это работает:</b> статус меняется прямо в строке; клик по карточке открывает полный редактор (дата, время, тип, площадки, статус, подпись, сценарий, ссылка). Неделя пересчитывается от даты автоматически; публикации на сегодня сами появляются в «Фокусе». Кнопка «Опубликовать» есть у каждой неопубликованной строки. Для видео и постов доступные каналы отмечаются заранее; специальные форматы (например, Story с нативным опросом) публикуются там, где формат поддерживается.</div>
+    <div class="cal-note"><b>Как это работает:</b> статус меняется прямо в строке; клик по карточке открывает полный редактор (дата, время, тип, площадки, статус, подпись, сценарий, ссылка). Неделя пересчитывается от даты автоматически; публикации на сегодня сами появляются в «Фокусе». Кнопка «Опубликовать» есть у каждой неопубликованной строки. В плане только вертикальные видео 9:16.</div>
   </section>`;
 }
 
@@ -2068,7 +2075,7 @@ function viewMedia() {
   const basePath = 'D:\\IT\\ZGames\\Safe Zone Runner\\18.12.2026';
   return `
   <div class="media-section-head">
-    <div><div class="eyebrow">ВИДЕО И ФАЙЛЫ</div><h2>Всё готово к публикации</h2><p>Точные пути к роликам, обложкам, постам и сторис. Копируй путь и вставляй в Проводник (Ctrl+L) или в окно загрузки.</p></div>
+    <div><div class="eyebrow">ВИДЕО И ФАЙЛЫ</div><h2>Всё готово к публикации</h2><p>Точные пути к роликам, обложкам и исходникам. Копируй путь и вставляй в Проводник (Ctrl+L) или в окно загрузки.</p></div>
     <label class="search-field" style="flex:none;width:280px">${ic('search')}<input id="media-search" type="search" placeholder="Найти файл или папку…" value="${attr(ui.media.search)}"></label>
   </div>
   <div class="media-tip">${ic('info')}<span>Нарезки фильма лежат в <code>${esc(basePath)}</code><button class="copy-btn" type="button" data-copy="${attr(basePath)}" data-copy-msg="Папка скопирована" title="Скопировать базовую папку">${ic('copy')}</button> · для публикации бери файлы из «Нарезки», а не тяжёлые оригиналы.</span></div>
@@ -2105,7 +2112,7 @@ function crosspostSectionHtml() {
     const prior = (it.publishedOn || []).map(function (p) { return '<a href="' + attr(p.url) + '" target="_blank" rel="noopener noreferrer">' + esc(p.platform) + ' ↗</a>'; }).join(' · ');
     const tg = '<div class="caption-card"><div class="caption-card-head"><strong>Threads · ' + esc(it.threadsChars || 0) + ' симв.</strong><button class="btn btn-soft btn-xs" type="button" data-copy="' + attr(it.threadsFull || '') + '" data-copy-msg="Текст Threads скопирован">' + ic('copy') + ' Копировать</button></div><div style="white-space:pre-wrap;line-height:1.5;font-size:12px">' + esc(it.threadsFull || '') + '</div></div>';
     const tk = '<div class="caption-card"><div class="caption-card-head"><strong>TikTok · описание и хештеги · ' + esc(it.tiktokChars || 0) + ' симв.</strong><button class="btn btn-soft btn-xs" type="button" data-copy="' + attr(it.tiktokFull || '') + '" data-copy-msg="Описание TikTok скопировано">' + ic('copy') + ' Копировать</button></div><div style="white-space:pre-wrap;line-height:1.5;font-size:12px">' + esc(it.tiktokFull || '') + '</div><div class="detail-value" style="margin-top:6px">Хук: ' + esc(it.tiktokHook || '') + '</div></div>';
-    return '<details class="crosspost-item" style="border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--panel)"><summary style="cursor:pointer;font-weight:700">' + (idx + 1) + '. ' + esc(it.title || it.id) + ' <span style="font-weight:400;color:var(--muted)">· ' + esc(it.date || '') + ' · ' + (it.kind === 'video' ? 'видео' : 'карусель, 3 слайда') + '</span></summary><div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:8px"><span class="pill">TikTok · подготовлено</span><span class="pill">Threads · подготовлено</span></div><div class="detail-value" style="margin-top:6px">' + esc(it.sourceNote || '') + (prior ? ' Ранее опубликовано: ' + prior : '') + '</div>' + (files ? '<div style="margin-top:8px"><b>Чистые файлы для загрузки:</b>' + files + '</div>' : '') + '<div style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:10px">' + tg + tk + '</div></details>';
+    return '<details class="crosspost-item" style="border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--panel)"><summary style="cursor:pointer;font-weight:700">' + (idx + 1) + '. ' + esc(it.title || it.id) + ' <span style="font-weight:400;color:var(--muted)">· ' + esc(it.date || '') + ' · ' + 'вертикальное видео' + '</span></summary><div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:8px"><span class="pill">TikTok · подготовлено</span><span class="pill">Threads · подготовлено</span></div><div class="detail-value" style="margin-top:6px">' + esc(it.sourceNote || '') + (prior ? ' Ранее опубликовано: ' + prior : '') + '</div>' + (files ? '<div style="margin-top:8px"><b>Чистые файлы для загрузки:</b>' + files + '</div>' : '') + '<div style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:10px">' + tg + tk + '</div></details>';
   }).join('');
   const cpNote = cp.status === 'prepared_not_published' ? 'Подготовлено к публикации · отправка ещё не выполнялась' : 'Готово';
   return '<section class="section" id="threads-tiktok-archive"><div class="sec-head"><div><div class="eyebrow">АРХИВ ПУБЛИКАЦИЙ · TIKTOK И THREADS</div><h2>Ранее опубликованный контент — готовые адаптации</h2><p>' + esc(cp.note || '') + '</p></div><div class="sec-side"><span class="pill pill-green">' + (cp.items || []).length + ' материалов</span><span class="pill">' + esc(cpNote) + '</span></div></div><div class="studio-alert" style="margin-bottom:10px"><b>TikTok и Threads @zgamesru подключены в Studio; автопубликация проверена 26.12.2026.</b> Опубликовать материалы можно по очереди в разделе «Публикации» → «Ранее опубликованные материалы — по порядку». Здесь — архив для копирования; берите только файлы из <code>media_clean/</code>.</div><div style="display:grid;gap:8px">' + cards + '</div></section>';
@@ -2455,7 +2462,7 @@ function openChecklistMetaModal(listId) {
 function openCalendarModal(id) {
   const item = allCalendar().find(x => x.id === id); if (!item) return;
   activeCalendarId = id; const cs = calState(item); const ov = (state.calendar || {})[id] || {};
-  const types = Array.from(new Set(['Reel', 'Текстовый пост', 'Публикация о разработке', 'Stories'].concat(allCalendar().map(x => x.type))));
+  const types = ['Reel'];
   const stageList = STAGE_ORDER.indexOf(cs.stage) >= 0 ? STAGE_ORDER : [cs.stage].concat(STAGE_ORDER);
   const pillars = Array.from(new Set(allCalendar().map(x => x.pillar).filter(Boolean)));
   const doc = data.docs.find(x => x.path === item.contentDoc);
@@ -2478,11 +2485,11 @@ function openCalendarModal(id) {
           <div class="form-field"><label class="form-label">Тип</label><select class="form-select" name="type">${types.map(t => '<option value="' + attr(t) + '"' + (t === item.type ? ' selected' : '') + '>' + esc(typeInfo(t).label) + ' · ' + esc(t) + '</option>').join('')}</select></div>
           <div class="form-field"><label class="form-label">Статус</label><select class="form-select" name="stage">${stageList.map(k => '<option value="' + k + '"' + (cs.stage === k ? ' selected' : '') + '>' + esc((STAGES[k] || { label: k }).label) + '</option>').join('')}</select></div>
           <div class="form-field"><label class="form-label">Столп / рубрика</label><input class="form-input" name="pillar" type="text" value="${attr(item.pillar || '')}" list="pillar-list" placeholder="A Правила / D Студия…"><datalist id="pillar-list">${pillars.map(p => '<option value="' + attr(p) + '">').join('')}</datalist></div>
-          <div class="form-field"><label class="form-label">Формат</label><input class="form-input" name="format" type="text" value="${attr(item.format || '')}" placeholder="Reels 9:16, карусель 4:5…"></div>
+          <div class="form-field"><label class="form-label">Формат</label><input class="form-input" name="format" type="text" value="${attr(item.format || '')}" placeholder="Вертикальное видео 9:16, 1080×1920"></div>
           <div class="form-field"><label class="form-label">Длительность, с</label><input class="form-input" name="durationSec" type="number" min="0" step="1" value="${attr(item.durationSec || '')}" placeholder="24"></div>
           <div class="form-field"><label class="form-label">Площадки</label><input class="form-input" name="platforms" type="text" value="${attr(item.platforms.join(', '))}" placeholder="Instagram Reels, VK Клипы, YouTube Shorts"><div class="form-hint">Через запятую.</div></div>
           <div class="form-field"><label class="form-label">Ссылка на публикацию</label><input class="form-input" name="url" type="url" value="${attr(urlVal)}" placeholder="https://… (если уже вышла)"></div>
-          <div class="form-field form-wide"><label class="form-label">Источник / визуал</label><input class="form-input" name="source" type="text" value="${attr(item.source || '')}" placeholder="SCREEN 03; FILM 135.8–142.6; posts.md…"></div>
+          <div class="form-field form-wide"><label class="form-label">Источник / визуал</label><input class="form-input" name="source" type="text" value="${attr(item.source || '')}" placeholder="Реальный геймплей; таймкод…"></div>
           <div class="form-field form-wide"><label class="form-label">CTA</label><textarea class="form-textarea" name="cta" rows="2">${esc(item.cta || '')}</textarea></div>
           <div class="form-field form-wide"><label class="form-label">Моя заметка к публикации</label><textarea class="form-textarea" name="notes" rows="2" placeholder="Что учесть, что поправить, кто ответил…">${esc(noteVal)}</textarea></div>
           <div class="form-field form-wide"><label class="form-label">Готовая подпись</label><textarea class="form-textarea" name="caption" rows="4" placeholder="Текст подписи для копирования">${esc(item.caption || '')}</textarea></div>
